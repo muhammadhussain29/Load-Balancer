@@ -1,0 +1,18 @@
+{
+  "name": "load-balancer-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/routingTest.js && node tests/reliabilityTest.js && node tests/strategyTest.js && node tests/loadTestEngineTest.js && node tests/integrationTest.js",
+    "test:routing": "node tests/routingTest.js",
+    "test:reliability": "node tests/reliabilityTest.js",
+    "test:unit": "node tests/strategyTest.js",
+    "test:load": "node tests/loadTestEngineTest.js",
+    "test:integration": "node tests/integrationTest.js",
+    "start:backend:1": "cd backend-server && npm run start:1",
+    "start:backend:2": "cd backend-server && npm run start:2",
+    "start:backend:3": "cd backend-server && npm run start:3",
+    "start:lb": "cd load-balancer && npm start"
+  }
+}
