@@ -1,0 +1,21 @@
+{
+  "name": "load-balancer",
+  "version": "1.0.0",
+  "description": "Layer 7 HTTP Load Balancer using Round Robin",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "keywords": [
+    "load-balancer",
+    "round-robin",
+    "reverse-proxy",
+    "http"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

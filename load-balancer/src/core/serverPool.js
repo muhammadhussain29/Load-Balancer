@@ -1,0 +1,462 @@
+import { config } from "../config/servers.js";
+import { CircuitBreaker } from "./circuitBreaker.js";
+
+/**
+ * ServerPool maintains the in-memory state of all configured backend servers.
+ * It serves as the single source of truth for server availability,
+ * keeping health status and manual enabled/disabled status completely distinct.
+ */
+class ServerPool {
+  constructor(initialServers = config.servers) {
+    this.listeners = new Set();
+    this.servers = initialServers.map((s) => ({
+      server_id: s.id,
+      name: s.name || s.id,
+      host: s.host,
+      port: s.port,
+      url: `http://${s.host}:${s.port}`,
+      healthy: true, // Default to true until the first health check confirms status
+      enabled: true,
+      weight: s.weight || 1,
+      activeRequests: 0,
+      simulation: {
+        delay: 0,
+        failed: false,
+        failure_status: 500,
+        state: "normal"
+      },
+      circuitBreaker: new CircuitBreaker(config.circuitBreaker),
+      draining: false,
+      drainingStartedAt: null,
+      pendingRemoval: false,
+      lastHealthCheck: null,
+      consecutiveFailures: 0,
+      consecutiveSuccesses: 0
+    }));
+  }
+
+  /**
+   * Adds a listener callback invoked whenever the pool membership or state changes.
+   * @param {Function} callback
+   */
+  addListener(callback) {
+    if (typeof callback === "function") {
+      this.listeners.add(callback);
+    }
+  }
+
+  /**
+   * Removes a listener callback.
+   * @param {Function} callback
+   */
+  removeListener(callback) {
+    this.listeners.delete(callback);
+  }
+
+  /**
+   * Notifies registered listeners of pool changes.
+   */
+  notifyListeners() {
+    for (const callback of this.listeners) {
+      try {
+        callback();
+      } catch (err) {
+        console.error("[ServerPool] Error in pool change listener:", err);
+      }
+    }
+  }
+
+  /**
+   * Returns a shallow copy list of all configured backend servers.
+   */
+  getAllServers() {
+    return this.servers.map((s) => ({ ...s }));
+  }
+
+  /**
+   * Find a server by its unique server_id.
+   * @param {string} serverId
+   */
+  getServerById(serverId) {
+    return this.servers.find((s) => s.server_id === serverId) || null;
+  }
+
+  /**
+   * Find a server by host and port.
+   * @param {string} host
+   * @param {number} port
+   */
+  getServerByHostPort(host, port) {
+    return (
+      this.servers.find(
+        (s) => s.host.toLowerCase() === host.toLowerCase() && s.port === Number(port)
+      ) || null
+    );
+  }
+
+  /**
+   * Dynamically adds a new server to the pool.
+   * @param {Object} serverConfig
+   * @param {string} serverConfig.server_id
+   * @param {string} [serverConfig.name]
+   * @param {string} serverConfig.host
+   * @param {number} serverConfig.port
+   * @param {boolean} [serverConfig.enabled=true]
+   * @param {number} [serverConfig.weight=1]
+   */
+  addServer({ server_id, name, host, port, enabled = true, weight = 1 }) {
+    if (this.getServerById(server_id)) {
+      throw new Error(`Server with ID '${server_id}' already exists`);
+    }
+
+    if (this.getServerByHostPort(host, port)) {
+      throw new Error(`Server at '${host}:${port}' already exists in pool`);
+    }
+
+    const newServer = {
+      server_id,
+      name: name || server_id,
+      host,
+      port: Number(port),
+      url: `http://${host}:${port}`,
+      healthy: true, // Will be probed immediately by health checker
+      enabled: Boolean(enabled),
+      weight: Math.max(1, parseInt(weight, 10) || 1),
+      activeRequests: 0,
+      simulation: {
+        delay: 0,
+        failed: false,
+        failure_status: 500,
+        state: "normal"
+      },
+      circuitBreaker: new CircuitBreaker(config.circuitBreaker),
+      draining: false,
+      drainingStartedAt: null,
+      pendingRemoval: false,
+      lastHealthCheck: null,
+      consecutiveFailures: 0,
+      consecutiveSuccesses: 0
+    };
+
+    this.servers.push(newServer);
+    console.log(`[ServerPool] Added new server '${server_id}' (${host}:${port}) to pool.`);
+    this.notifyListeners();
+    return { ...newServer };
+  }
+
+  /**
+   * Dynamically updates an existing server configuration.
+   * @param {string} serverId
+   * @param {Object} updates
+   */
+  updateServer(serverId, updates = {}) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+
+    const targetHost = updates.host !== undefined ? updates.host.trim() : server.host;
+    const targetPort = updates.port !== undefined ? Number(updates.port) : server.port;
+
+    // Check for host:port collision with other servers
+    const existing = this.getServerByHostPort(targetHost, targetPort);
+    if (existing && existing.server_id !== serverId) {
+      throw new Error(`Server at '${targetHost}:${targetPort}' already exists in pool`);
+    }
+
+    if (updates.name !== undefined) {
+      server.name = updates.name.trim() || server.server_id;
+    }
+    if (updates.host !== undefined) {
+      server.host = targetHost;
+    }
+    if (updates.port !== undefined) {
+      server.port = targetPort;
+    }
+    if (updates.enabled !== undefined) {
+      server.enabled = Boolean(updates.enabled);
+    }
+    if (updates.weight !== undefined) {
+      server.weight = Math.max(1, parseInt(updates.weight, 10) || 1);
+    }
+
+    server.url = `http://${server.host}:${server.port}`;
+    console.log(`[ServerPool] Updated server '${serverId}'.`);
+    this.notifyListeners();
+    return { ...server };
+  }
+
+
+  /**
+   * Updates behavior simulation parameters for a backend server.
+   * @param {string} serverId
+   * @param {Object} simulationUpdates
+   */
+  setServerSimulation(serverId, simulationUpdates = {}) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+
+    if (!server.simulation) {
+      server.simulation = {
+        delay: 0,
+        failed: false,
+        failure_status: 500,
+        state: "normal"
+      };
+    }
+
+    if (simulationUpdates.delay !== undefined) {
+      server.simulation.delay = Math.max(0, parseInt(simulationUpdates.delay, 10) || 0);
+    }
+
+    if (simulationUpdates.failed !== undefined) {
+      server.simulation.failed = Boolean(simulationUpdates.failed);
+    }
+
+    if (simulationUpdates.failure_status !== undefined) {
+      server.simulation.failure_status = parseInt(simulationUpdates.failure_status, 10) || 500;
+    }
+
+    server.simulation.state = server.simulation.failed
+      ? "failed"
+      : server.simulation.delay > 0
+        ? "slow"
+        : "normal";
+
+    return { ...server };
+  }
+
+  /**
+   * Tracks in-flight active request.
+   * @param {string} serverId
+   */
+  incrementActiveRequests(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (server) {
+      server.activeRequests = (server.activeRequests || 0) + 1;
+    }
+  }
+
+  /**
+   * Decrements in-flight active request.
+   * If server is marked draining and pending removal, and activeRequests reaches 0,
+   * automatically completes the removal.
+   * @param {string} serverId
+   */
+  decrementActiveRequests(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (server) {
+      server.activeRequests = Math.max(0, (server.activeRequests || 0) - 1);
+      if (server.draining && server.pendingRemoval && server.activeRequests === 0) {
+        this.removeServer(serverId, { force: true });
+      }
+    }
+  }
+
+  /**
+   * Dynamically removes a server from the pool.
+   * Prevents removal if server currently has in-flight requests, unless drainFirst or force is specified.
+   * @param {string} serverId
+   * @param {Object} [options={}]
+   * @param {boolean} [options.drainFirst=false]
+   * @param {boolean} [options.force=false]
+   */
+  removeServer(serverId, { drainFirst = false, force = false } = {}) {
+    const index = this.servers.findIndex((s) => s.server_id === serverId);
+    if (index === -1) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+
+    const server = this.servers[index];
+    if (server.activeRequests > 0 && !force) {
+      if (drainFirst) {
+        server.draining = true;
+        server.pendingRemoval = true;
+        server.drainingStartedAt = server.drainingStartedAt || new Date().toISOString();
+        console.log(
+          `[ServerPool] Server '${serverId}' marked for graceful draining and removal (${server.activeRequests} active requests).`
+        );
+        this.notifyListeners();
+        return {
+          ...server,
+          draining: true,
+          pendingRemoval: true,
+          message: `Server '${serverId}' marked draining. Will be removed once ${server.activeRequests} in-flight requests complete.`
+        };
+      }
+
+      const err = new Error(
+        `[ACTIVE_REQUESTS] Cannot remove server '${serverId}' while it is currently processing active requests (${server.activeRequests} active)`
+      );
+      err.code = "ACTIVE_REQUESTS";
+      throw err;
+    }
+
+    this.servers.splice(index, 1);
+    console.log(`[ServerPool] Removed server '${serverId}' from pool.`);
+    this.notifyListeners();
+    return { ...server };
+  }
+
+  /**
+   * Places a server into DRAINING state.
+   * A draining server receives no new requests, allowing in-flight requests to complete.
+   * @param {string} serverId
+   * @returns {Object}
+   */
+  drainServer(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+
+    const prevDraining = server.draining;
+    server.draining = true;
+    server.drainingStartedAt = new Date().toISOString();
+    console.log(
+      `[ServerPool] Server '${serverId}' marked DRAINING (${server.activeRequests} active requests).`
+    );
+    if (!prevDraining) {
+      this.notifyListeners();
+    }
+    return { ...server };
+  }
+
+  /**
+   * Cancels DRAINING state for a server.
+   * @param {string} serverId
+   * @returns {Object}
+   */
+  undrainServer(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+
+    const prevDraining = server.draining;
+    server.draining = false;
+    server.drainingStartedAt = null;
+    server.pendingRemoval = false;
+    console.log(
+      `[ServerPool] Server '${serverId}' cancelled DRAINING (restored to normal rotation).`
+    );
+    if (prevDraining) {
+      this.notifyListeners();
+    }
+    return { ...server };
+  }
+
+  /**
+   * Resets a server's circuit breaker to CLOSED.
+   * @param {string} serverId
+   */
+  resetCircuitBreaker(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) {
+      throw new Error(`Server '${serverId}' not found`);
+    }
+    if (server.circuitBreaker) {
+      server.circuitBreaker.reset();
+      this.notifyListeners();
+    }
+    return { ...server };
+  }
+
+  /**
+   * Returns only servers that are eligible for routing.
+   * Excludes unhealthy, disabled, draining, and OPEN-circuit instances.
+   * Supports context.excludeServerIds for safe retry alternation.
+   * @param {Object} [context={}]
+   */
+  getEligibleServers(context = {}) {
+    const excludeSet = context.excludeServerIds
+      ? context.excludeServerIds instanceof Set
+        ? context.excludeServerIds
+        : new Set(context.excludeServerIds)
+      : null;
+
+    return this.servers.filter((s) => {
+      if (excludeSet && excludeSet.has(s.server_id)) {
+        return false;
+      }
+      return (
+        s.healthy &&
+        s.enabled &&
+        !s.draining &&
+        (!s.circuitBreaker || s.circuitBreaker.allowRequest())
+      );
+    });
+  }
+
+  /**
+   * Update the health status of a backend server.
+   * @param {string} serverId
+   * @param {boolean} isHealthy
+   * @returns {Object|null}
+   */
+  setServerHealth(serverId, isHealthy) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) return null;
+
+    const previousHealth = server.healthy;
+    server.healthy = isHealthy;
+    server.lastHealthCheck = new Date().toISOString();
+
+    if (isHealthy) {
+      server.consecutiveSuccesses += 1;
+      server.consecutiveFailures = 0;
+    } else {
+      server.consecutiveFailures += 1;
+      server.consecutiveSuccesses = 0;
+    }
+
+    if (previousHealth !== isHealthy) {
+      console.log(
+        `[ServerPool] Server '${serverId}' health changed: ${previousHealth ? "HEALTHY" : "UNHEALTHY"} -> ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`
+      );
+      this.notifyListeners();
+    }
+
+    return { ...server };
+  }
+
+  /**
+   * Manually enable a backend server.
+   * @param {string} serverId
+   */
+  enableServer(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) return null;
+
+    const prevEnabled = server.enabled;
+    server.enabled = true;
+    console.log(`[ServerPool] Server '${serverId}' manually ENABLED.`);
+    if (!prevEnabled) {
+      this.notifyListeners();
+    }
+    return { ...server };
+  }
+
+  /**
+   * Manually disable a backend server.
+   * @param {string} serverId
+   */
+  disableServer(serverId) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) return null;
+
+    const prevEnabled = server.enabled;
+    server.enabled = false;
+    console.log(`[ServerPool] Server '${serverId}' manually DISABLED.`);
+    if (prevEnabled) {
+      this.notifyListeners();
+    }
+    return { ...server };
+  }
+}
+
+// Export singleton instance for load balancer lifecycle
+export const serverPool = new ServerPool();
+export { ServerPool };
