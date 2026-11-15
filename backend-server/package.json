@@ -1,0 +1,16 @@
+{
+  "name": "backend-server",
+  "version": "1.0.0",
+  "description": "Reusable test backend server for load balancer verification",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "start:1": "node src/server.js --port=8001 --id=server-1",
+    "start:2": "node src/server.js --port=8002 --id=server-2",
+    "start:3": "node src/server.js --port=8003 --id=server-3"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
