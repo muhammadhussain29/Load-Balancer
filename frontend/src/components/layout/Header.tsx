@@ -5,13 +5,16 @@ import { usePathname } from "next/navigation";
 import { Menu, Activity, Globe } from "lucide-react";
 import { NAVIGATION_ITEMS } from "@/constants/navigation";
 import { Badge } from "@/components/ui/Badge";
+import { formatAlgorithm, type LbStatus } from "@/hooks/useLbStatus";
 
 interface HeaderProps {
+  status?: LbStatus;
   onToggleSidebar?: () => void;
 }
 
-export function Header({ onToggleSidebar }: HeaderProps) {
+export function Header({ onToggleSidebar, status }: HeaderProps) {
   const pathname = usePathname();
+  const { online, loading, overview } = status ?? { online: false, loading: true, overview: null };
 
   // Find active nav title
   const currentNav = NAVIGATION_ITEMS.find((item) =>
@@ -48,14 +51,17 @@ export function Header({ onToggleSidebar }: HeaderProps) {
 
       {/* Header Badges & Actions */}
       <div className="flex items-center gap-3">
-        <Badge variant="success" className="hidden sm:inline-flex">
+        <Badge
+          variant={loading ? "default" : online ? "success" : "danger"}
+          className="hidden sm:inline-flex"
+        >
           <Activity className="h-3 w-3" />
-          <span>LB Online (9000)</span>
+          <span>{loading ? "Connecting…" : online ? "LB Online" : "LB Offline"}</span>
         </Badge>
 
         <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
           <Globe className="h-3.5 w-3.5 text-zinc-400" />
-          <span className="font-mono text-[11px]">Round Robin</span>
+          <span className="font-mono text-[11px]">{formatAlgorithm(overview?.algorithm)}</span>
         </div>
       </div>
     </header>

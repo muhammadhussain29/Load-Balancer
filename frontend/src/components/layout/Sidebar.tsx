@@ -14,6 +14,7 @@ import {
   Route,
 } from "lucide-react";
 import { NAVIGATION_ITEMS, NavItem } from "@/constants/navigation";
+import { formatAlgorithm, type LbStatus } from "@/hooks/useLbStatus";
 
 // Icon mapping helper
 const iconMap: Record<NavItem["iconName"], React.ComponentType<{ className?: string }>> = {
@@ -27,12 +28,14 @@ const iconMap: Record<NavItem["iconName"], React.ComponentType<{ className?: str
 };
 
 interface SidebarProps {
+  status?: LbStatus;
   isOpen?: boolean;
   onClose?: () => void;
 }
 
-export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
+export function Sidebar({ isOpen = false, onClose, status }: SidebarProps) {
   const pathname = usePathname();
+  const { online, loading, overview } = status ?? { online: false, loading: true, overview: null };
 
   return (
     <>
@@ -104,14 +107,22 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         <div className="border-t border-zinc-200 p-4 dark:border-zinc-800">
           <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-900/60">
             <div className="flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              <span>Port: 9000</span>
-              <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                Active
+              <span>
+                {overview ? `${overview.active_servers}/${overview.total_servers} backends` : "Load balancer"}
+              </span>
+              <span
+                className={`flex items-center gap-1.5 ${
+                  online ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
+                />
+                {loading ? "…" : online ? "Active" : "Offline"}
               </span>
             </div>
             <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Algorithm: Round Robin
+              Algorithm: {formatAlgorithm(overview?.algorithm)}
             </p>
           </div>
         </div>

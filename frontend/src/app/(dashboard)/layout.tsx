@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Header } from "@/components/layout/Header";
 import { ToastProvider } from "@/components/ui/Toast";
+import { useLbStatus } from "@/hooks/useLbStatus";
 
 export default function DashboardLayout({
   children,
@@ -11,6 +12,7 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const lbStatus = useLbStatus();
 
   return (
     <ToastProvider>
@@ -19,11 +21,12 @@ export default function DashboardLayout({
         <Sidebar
           isOpen={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
+          status={lbStatus}
         />
 
         {/* Main Content Area */}
         <div className="flex flex-1 flex-col overflow-y-auto">
-          <Header onToggleSidebar={() => setSidebarOpen((prev) => !prev)} />
+          <Header onToggleSidebar={() => setSidebarOpen((prev) => !prev)} status={lbStatus} />
           <main className="flex-1 p-4 md:p-8">
             <div className="mx-auto max-w-7xl">{children}</div>
           </main>
