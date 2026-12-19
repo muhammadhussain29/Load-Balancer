@@ -267,6 +267,8 @@ class ServerPool {
       server.activeRequests = Math.max(0, (server.activeRequests || 0) - 1);
       if (server.draining && server.pendingRemoval && server.activeRequests === 0) {
         this.removeServer(serverId, { force: true });
+        // Lets the control plane persist a removal that no admin request triggered
+        this.onAutoRemoved?.(serverId);
       }
     }
   }

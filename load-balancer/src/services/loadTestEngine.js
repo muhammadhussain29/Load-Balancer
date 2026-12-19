@@ -610,9 +610,13 @@ class LoadTestEngine {
     }
 
     // Launch worker execution asynchronously in background
-    testRun.start().catch((err) => {
-      console.error(`[LoadTestEngine] Error running test '${testRun.testId}':`, err);
-    });
+    testRun
+      .start()
+      .catch((err) => {
+        console.error(`[LoadTestEngine] Error running test '${testRun.testId}':`, err);
+      })
+      // Lets the control plane keep finished tests across restarts
+      .finally(() => this.onTestFinished?.(testRun.getSnapshot()));
 
     return testRun;
   }

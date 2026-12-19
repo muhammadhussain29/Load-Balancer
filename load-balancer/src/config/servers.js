@@ -142,6 +142,17 @@ export const config = {
     url: process.env.REDIS_URL || null,
     keyPrefix: process.env.REDIS_KEY_PREFIX || "nexus:lb:"
   },
+  // Persistent configuration + audit log in Postgres. Unset → in-memory only.
+  // Deliberately not DATABASE_URL, so tools and tests that set that never touch it.
+  controlPlane: {
+    databaseUrl: process.env.LB_DATABASE_URL || "",
+    schema: process.env.LB_DATABASE_SCHEMA || "lb_config",
+    connectTimeoutMs: parseInt(process.env.LB_DATABASE_CONNECT_TIMEOUT_MS || "30000", 10)
+  },
+  // Live dashboard feed (GET /api/dashboard/stream): how often changed topics are pushed
+  dashboardStream: {
+    intervalMs: parseInt(process.env.DASHBOARD_STREAM_INTERVAL_MS || "1000", 10)
+  },
   // Identifies this load balancer replica in shared events and responses
   instanceId: process.env.LB_INSTANCE_ID || os.hostname(),
   rateLimit: {

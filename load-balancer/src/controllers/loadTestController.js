@@ -1,3 +1,4 @@
+import { controlPlane } from "../services/controlPlane.js";
 import { loadTestEngine } from "../services/loadTestEngine.js";
 import { successResponse, errorResponse } from "../utils/response.js";
 
@@ -81,9 +82,10 @@ class LoadTestController {
    * GET /api/dashboard/load-tests
    * Retrieves history of recent load tests.
    */
-  getHistory(req, res) {
+  async getHistory(req, res) {
     try {
-      const history = loadTestEngine.getHistory();
+      // Includes finished tests stored by any replica (and before restarts)
+      const history = await controlPlane.loadTestHistory(loadTestEngine.getHistory());
       return successResponse(res, history, "Load test history retrieved successfully", 200);
     } catch (err) {
       return errorResponse(res, `Failed to fetch load test history: ${err.message}`, 500);

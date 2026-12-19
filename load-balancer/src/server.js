@@ -7,8 +7,23 @@ import { redisClient } from "./services/redisClient.js";
 import { eventBus } from "./services/eventBus.js";
 import { attachUpgradeHandler } from "./proxy/upgradeHandler.js";
 import { streamRegistry } from "./proxy/streamRegistry.js";
+import { controlPlane } from "./services/controlPlane.js";
+import { serverPool } from "./core/serverPool.js";
+import { loadTestEngine } from "./services/loadTestEngine.js";
 
 const app = createApp();
+
+// Stored configuration must be in place before traffic or health checks start
+try {
+  await controlPlane.init();
+} catch (err) {
+  controlPlane.state = "unavailable";
+  controlPlane.lastError = err.message;
+  console.error(`[ControlPlane] initialisation failed (${err.message}); running with in-memory configuration.`);
+}
+serverPool.onAutoRemoved = (serverId) => controlPlane.removedBySystem(serverId);
+controlPlane.onHealthProbe = (server) => healthChecker.checkServer(server).catch(() => {});
+loadTestEngine.onTestFinished = (snapshot) => controlPlane.saveLoadTest(snapshot);
 
 const server = app.listen(config.port, () => {
   console.log(`====================================================`);
@@ -16,8 +31,8 @@ const server = app.listen(config.port, () => {
   console.log(` Address: http://localhost:${config.port}`);
   console.log(` Dashboard: http://localhost:${config.port}/api/dashboard/overview`);
   console.log(` Configured Backends:`);
-  config.servers.forEach((s) => {
-    console.log(`  - [${s.id}] http://${s.host}:${s.port}`);
+  serverPool.getAllServers().forEach((s) => {
+    console.log(`  - [${s.server_id}] http://${s.host}:${s.port}`);
   });
   console.log(`====================================================`);
 
@@ -41,7 +56,7 @@ const server = app.listen(config.port, () => {
   }
 
   // Warn about backend groups whose members are not registered (they would silently fall back)
-  const knownIds = new Set(config.servers.map((s) => s.id));
+  const knownIds = new Set(serverPool.getAllServers().map((s) => s.server_id));
   for (const group of routeRuleEngine.getBackendGroups()) {
     const missing = group.serverIds.filter((id) => id !== "*" && !knownIds.has(id));
     if (missing.length > 0) {

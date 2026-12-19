@@ -3,13 +3,16 @@ import { dashboardController } from "../controllers/dashboardController.js";
 import { loadTestController } from "../controllers/loadTestController.js";
 import { routingController } from "../controllers/routingController.js";
 import { requireAdminAuth } from "../middleware/auth.js";
-import { auditTrail } from "../middleware/auditTrail.js";
 import { clusterController } from "../controllers/clusterController.js";
+import { controlPlane } from "../services/controlPlane.js";
 
 const router = Router();
 
-// Publish successful administrative changes to the cluster event feed
-router.use(auditTrail);
+// Every mutating request: persisted (Postgres) with an audit-log row, then announced
+// to the other replicas and the cluster event feed
+router.use(controlPlane.middleware());
+
+router.get("/audit", (req, res) => clusterController.getAudit(req, res));
 
 // Read-only Telemetry and Reporting
 router.get("/overview", (req, res) => dashboardController.getOverview(req, res));

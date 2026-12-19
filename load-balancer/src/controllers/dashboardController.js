@@ -9,6 +9,7 @@ import { config } from "../config/servers.js";
 import { redisClient } from "../services/redisClient.js";
 import { rateLimiter } from "../services/rateLimiter.js";
 import { streamRegistry } from "../proxy/streamRegistry.js";
+import { controlPlane } from "../services/controlPlane.js";
 
 /**
  * Sends simulation payload to backend instance asynchronously.
@@ -69,7 +70,8 @@ class DashboardController {
         instance_id: config.instanceId,
         redis: redisClient.status(),
         rate_limit: rateLimiter.getSettings(),
-        streams: streamRegistry.getStats()
+        streams: streamRegistry.getStats(),
+        persistence: controlPlane.status()
       };
       return successResponse(res, data, "Overview fetched successfully", 200);
     } catch (err) {
