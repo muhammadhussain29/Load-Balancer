@@ -1,7 +1,7 @@
 {
   "name": "load-balancer",
   "version": "1.0.0",
-  "description": "Layer 7 HTTP Load Balancer using Round Robin",
+  "description": "Layer 7 HTTP load balancer with pluggable algorithms, circuit breakers, rule-based routing and session affinity",
   "type": "module",
   "main": "src/server.js",
   "scripts": {

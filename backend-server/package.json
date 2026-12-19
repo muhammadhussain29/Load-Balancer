@@ -1,7 +1,7 @@
 {
   "name": "backend-server",
   "version": "1.0.0",
-  "description": "Reusable test backend server for load balancer verification",
+  "description": "Upstream application service behind the Nexus load balancer",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
