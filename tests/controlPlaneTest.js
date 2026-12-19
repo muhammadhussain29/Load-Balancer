@@ -1,6 +1,7 @@
 /**
  * Control plane tests: persistence of the load balancer's configuration in Postgres,
- * the admin audit log, reloads across replicas and behaviour during a database outage.
+ * the admin audit log, reloads across replicas, behaviour during a database outage,
+ * and the live dashboard stream.
  *
  * Runs against the test database (TEST_DATABASE_URL, default localhost:5433/nexus_test)
  * in a throwaway schema; reported as skipped when Postgres is unreachable
@@ -205,6 +206,46 @@ await test("finished load tests are kept and merged into the history", async () 
   await controlPlane.saveLoadTest(snap);
   const history = await call("GET", "/load-tests");
   assert.ok(history.body.data.some((t) => t.testId === "lt-persisted"));
+});
+
+await test("dashboard stream sends every topic on connect, then only changed topics", async () => {
+  const ctrl = new AbortController();
+  const res = await fetch(`${LB}/stream`, { signal: ctrl.signal });
+  assert.equal(res.headers.get("content-type"), "text/event-stream; charset=utf-8");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const seen = [];
+  let buffer = "";
+  let pending = null; // a read that outlives one readFor window must not lose its chunk
+  const readFor = async (ms) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      pending ??= reader.read();
+      const chunk = await Promise.race([pending, sleep(until - Date.now()).then(() => null)]);
+      if (!chunk) break;
+      pending = null;
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value);
+      for (const m of buffer.matchAll(/event: (\w+)\ndata: (.*)\n\n/g)) seen.push([m[1], JSON.parse(m[2])]);
+      buffer = buffer.slice(buffer.lastIndexOf("\n\n") + 2);
+    }
+  };
+  await readFor(400);
+  const initial = new Set(seen.map(([t]) => t));
+  for (const topic of ["overview", "servers", "metrics", "requests", "events", "cluster", "rate_limit", "load_test"]) {
+    assert.ok(initial.has(topic), `initial snapshot has ${topic}`);
+  }
+  seen.length = 0;
+  await readFor(400);
+  assert.deepEqual(seen.map(([t]) => t), [], "idle: nothing re-sent");
+
+  await call("POST", "/servers/server-2/disable");
+  await readFor(500);
+  const servers = seen.find(([t]) => t === "servers");
+  assert.ok(servers, "servers topic pushed after a change");
+  assert.equal(servers[1].find((s) => s.server_id === "server-2").enabled, false);
+  ctrl.abort();
+  await call("POST", "/servers/server-2/enable");
 });
 
 await test("database outage: the change is reverted and the client gets 503", async () => {

@@ -5,6 +5,7 @@ import { routingController } from "../controllers/routingController.js";
 import { requireAdminAuth } from "../middleware/auth.js";
 import { clusterController } from "../controllers/clusterController.js";
 import { controlPlane } from "../services/controlPlane.js";
+import { dashboardStream } from "../services/dashboardStream.js";
 
 const router = Router();
 
@@ -12,6 +13,8 @@ const router = Router();
 // to the other replicas and the cluster event feed
 router.use(controlPlane.middleware());
 
+// Live dashboard feed (Server-Sent Events): replaces client-side polling
+router.get("/stream", (req, res) => dashboardStream.handle(req, res));
 router.get("/audit", (req, res) => clusterController.getAudit(req, res));
 
 // Read-only Telemetry and Reporting

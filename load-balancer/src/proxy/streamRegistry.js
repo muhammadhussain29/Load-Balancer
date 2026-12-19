@@ -15,7 +15,7 @@ class StreamRegistry {
   }
 
   /**
-   * @param {"sse"|"websocket"} kind
+   * @param {"sse"|"websocket"|"dashboard"} kind
    * @param {string} serverId
    * @param {() => void} close forcefully terminates the connection
    * @returns {() => void} unregister callback (idempotent)
@@ -31,7 +31,9 @@ class StreamRegistry {
     const active = { sse: 0, websocket: 0 };
     const byServer = {};
     for (const s of this.streams.values()) {
-      active[s.kind] += 1;
+      active[s.kind] = (active[s.kind] || 0) + 1;
+      // The dashboard's own live feed is not a proxied stream to a backend
+      if (s.kind === "dashboard") continue;
       byServer[s.serverId] ??= { sse: 0, websocket: 0 };
       byServer[s.serverId][s.kind] += 1;
     }
