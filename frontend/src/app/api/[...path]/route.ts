@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 const LB_BASE_URL = process.env.LOAD_BALANCER_URL || "http://localhost:9000/api";
 const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
 
+
 /**
  * Backend-For-Frontend (BFF) Proxy Route Handler.
  * Routes client-side browser requests to the Load Balancer on port 9000,
@@ -35,12 +36,16 @@ async function handleBffRequest(
   if (ADMIN_API_KEY && !forwardHeaders.has("x-api-key")) {
     forwardHeaders.set("x-api-key", ADMIN_API_KEY);
   }
+  // Recorded in the load balancer's audit log (real user identities arrive with dashboard auth)
+  forwardHeaders.set("x-admin-actor", "dashboard");
 
   const method = req.method;
   const init: RequestInit = {
     method,
     headers: forwardHeaders,
     cache: "no-store",
+    // Closing the browser tab aborts the upstream request (ends long-lived streams)
+    signal: req.signal,
   };
 
   // Attach body for mutating requests
@@ -57,6 +62,20 @@ async function handleBffRequest(
 
   try {
     const lbResponse = await fetch(targetUrl, init);
+
+    // Server-Sent Events: pass the body through as a stream (buffering would never finish)
+    if (lbResponse.headers.get("content-type")?.startsWith("text/event-stream") && lbResponse.body) {
+      return new Response(lbResponse.body, {
+        status: lbResponse.status,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
     const responseBody = await lbResponse.arrayBuffer();
 
     const responseHeaders = new Headers();
