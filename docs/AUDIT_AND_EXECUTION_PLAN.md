@@ -383,6 +383,11 @@ Notes:
 - **Audit log:** covers *all* admin requests, including rejected (`failed`) and unauthorised (`denied`) ones, with field-level before/after. The actor is `dashboard` for BFF requests and the `x-admin-actor` header otherwise; real identities come with Phase 8 auth. Without a database the log keeps 500 entries in memory.
 - **Dashboard stream:** samples once per second, pushes changed topics only, starts each (re)connection with a full snapshot, and leaves volatile fields such as uptime out of change detection. The request log streams page 1; other pages re-fetch when new traffic is pushed, not on a timer.
 - **B5:** fall 3 / rise 2, with the first probe and admin-triggered probes deciding immediately. Integration tests run with thresholds of 1 to keep their timings.
+- **Hardening after review:**
+  - The dashboard's EventSource reconnects by itself after an HTTP error, such as the BFF's 502 while a load balancer restarts. Verified in Chrome.
+  - Unauthorised mutations are rejected before the write queue, and their audit rows are sampled.
+  - Postgres queries time out after 5 s. Verified with `docker compose pause postgres`: 503 after 10 s with no change in memory, then 200 after unpausing.
+  - Replicas reconcile with the store every 30 s, in case pub/sub dropped a notification.
 - **S6 (separate admin port):** deferred to Phase 8 together with dashboard auth, since it changes the BFF URL, CORS, compose, the tests and the docs at once.
 - **Still open:** proxied SSE streams share the keep-alive agent (Phase 4 note). Metrics and the request log are still per instance and in memory (Phase 7).
 

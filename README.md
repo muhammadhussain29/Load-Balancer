@@ -82,7 +82,7 @@ node scripts/send-webhook.mjs --order <orderId> --id evt_demo_1
 
 **Seeded accounts:** `admin@nexus.dev` / `Admin123!` (ADMIN), and `customer1..24@nexus.dev` / `Password123!` (CUSTOMER).
 
-Run two load-balancer replicas sharing configuration, rate limits and events: `docker compose --profile ha up -d` (lb-2 on :9001). A change made on either replica appears on the other at once.
+Run two load-balancer replicas sharing configuration, rate limits and events: `docker compose --profile ha up -d` (lb-2 on :9001). A change made on either replica normally appears on the other at once. If a notification is lost, for example during a Redis outage, the replicas still converge within 30 seconds.
 
 Configuration made through the dashboard or the management API (servers, groups, rules, algorithm) is stored in Postgres and **survives restarts**. Every admin request is listed on the dashboard's **Activity** page.
 
@@ -216,6 +216,7 @@ Seeded defaults (editable at runtime):
   - Long-lived streams are counted separately from active requests, so they don't block draining, and shutdown closes them at once.
 - **Health checks:** `GET /health` on every backend at a fixed interval.
   - A server leaves rotation after `HEALTH_CHECK_FALL` (3) consecutive failed probes and returns after `HEALTH_CHECK_RISE` (2) successful ones, so one lost probe doesn't flap it.
+  - With compose's 3 s interval, a dead backend leaves rotation after about 9 s; the circuit breaker and retries cover the gap. A recovered one returns after about 6 s.
   - The first probe of a new server, and the probe after an admin toggles simulated failure, decide immediately.
 - **Draining:** a draining server takes no new requests while in-flight ones finish. `drainFirst` removal deletes the server once it is idle.
 - **Graceful shutdown:** on SIGTERM, open WebSocket and SSE streams are closed, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
@@ -245,12 +246,16 @@ Seeded defaults (editable at runtime):
 - **Replicas:**
   - After a commit, a `config.changed` event (Redis pub/sub) names the changed rows. Other replicas reload just those rows.
   - They apply them as a diff, so health, breakers and in-flight counts on other servers are untouched.
+  - Pub/sub can lose messages (Redis outage, reconnect, the moment before subscribing). Each replica therefore also re-reads the store every 30 s, and once after it subscribes, and applies any difference.
+- **Failures:** queries time out after 5 s, so a stalled database turns admin writes into 503s instead of hanging them.
+- **Unauthorised attempts:** these are rejected before entering the write queue. At most 10 per minute are stored, without request bodies, and the rest are counted.
 - **Audit log:** each admin request stores:
   - the actor (`x-admin-actor`, `dashboard` via the BFF) and client IP
   - the replica, route, target, HTTP status and outcome (`success` / `failed` / `denied`)
   - before/after values for every changed entity.
 
   Rejected and unauthorised attempts are recorded too.
+- **`BACKEND_SERVERS` only seeds an empty store.** After the first boot, the stored servers win. To start over, run `docker compose exec postgres psql -U nexus -d nexus -c "DROP SCHEMA lb_config CASCADE"` and restart the load balancers.
 - **Without `LB_DATABASE_URL`**, or when Postgres is unreachable for `LB_DATABASE_CONNECT_TIMEOUT_MS` at boot, everything runs in memory as before. The audit log then keeps the last 500 entries. Status is reported as `persistence` in `/overview` and `/cluster`.
 
 ### Live dashboard feed (`GET /api/dashboard/stream`)
@@ -387,7 +392,7 @@ Root `.env` (used by Compose; see `.env.example`):
 
 | Variable | Default |
 |---|---|
-| `BACKEND_SERVERS` | `server-1:localhost:8001,...` (format `id:host:port`) |
+| `BACKEND_SERVERS` | `server-1:localhost:8001,...` (format `id:host:port`). With a control-plane database, only used to seed it on first boot. |
 | `ALLOWED_BACKEND_HOSTS` | `localhost,127.0.0.1,::1` |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` |
 | `HEALTH_CHECK_INTERVAL_MS` / `HEALTH_CHECK_TIMEOUT_MS` | `5000` / `2000` |
