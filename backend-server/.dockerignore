@@ -1,4 +1,9 @@
 node_modules
+dist
+uploads
+coverage
+src/generated
+tests
 npm-debug.log
 .env
 .env.*
