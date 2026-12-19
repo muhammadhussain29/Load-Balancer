@@ -1,12 +1,16 @@
 import bcrypt from "bcryptjs";
 import request from "supertest";
 import { createApp } from "../src/app.js";
+import { flushCache, waitForCache } from "../src/lib/cache.js";
 import { db } from "../src/lib/prisma.js";
 
 export const app = createApp();
 export const api = () => request(app);
 
 export async function resetDatabase() {
+  // Cached catalogue responses must not survive a data reset
+  await waitForCache();
+  await flushCache();
   await db().$executeRawUnsafe(
     'TRUNCATE TABLE "reviews", "order_items", "orders", "refresh_tokens", "products", "categories", "users" CASCADE',
   );
