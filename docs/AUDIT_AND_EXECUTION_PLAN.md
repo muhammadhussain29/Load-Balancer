@@ -346,6 +346,18 @@ Each phase is one reviewable unit: a git commit or branch, ending with a short `
 
 **Exit:** a WS client connects through `:9000` and receives ticks; the canary split is measured at roughly 90/10 over 1k requests.
 
+**Outcome (done 2026-12-19):** both exit criteria are met against the compose stack. WebSocket ticks arrive through `:9000` and `:9001`. The seeded `/api/categories` canary measured 9.9% on server-3 over 1,000 load-test requests. Every listed item was built, including the optional GraphQL. Notes:
+- **B4:** bodies stream with backpressure and a 1 MB replay buffer. Retries happen only when the full body was buffered. Bodies over 10 MB get 413, whether declared or chunked (10 MB is above the backend's 2 MB image upload limit).
+- **B6:** 502/503 are retried for idempotent methods only. 500 passes through, so the backend failure simulation still surfaces.
+- **Pre-existing bug fixed:** a backend dying mid-response used to leave the client connection hanging. Responses now use `stream.pipeline`.
+- **Streams:** WebSocket tunnels and SSE streams are tracked in a registry instead of `activeRequests`, so they don't block drain-first removal. Shutdown closes them immediately.
+- **Canary:** split per request (not per client IP). Falls back to the stable group if the canary group is unhealthy; a valid affinity cookie wins. A seeded `stable` group (server-1/2) makes the split visible in per-server counts.
+- **Backend realtime:** a Redis pub/sub bus with in-process fallback. The ticker runs on one replica at a time via a Redis lease with failover. SSE auth uses single-use 60 s tickets, because `EventSource` can't send headers.
+- **Webhooks:** idempotency is stored in Postgres (a `webhook_events` table, new migration) rather than Redis, so it survives Redis loss and records an audit outcome per event.
+- **Jobs:** BullMQ forced Redis from `allkeys-lru` to `noeviction`. Cache entries and buckets carry TTLs, and failed writes degrade gracefully.
+- **Found in testing:** Redis pub/sub channels ignore the logical database. With the stack running, test processes on DB 1/2 received the stack's messages (and vice versa: a unit test's rate-limit policy could reach the live load balancers). Channel names now include the database number on both services.
+- **GraphQL:** graphql 17 + graphql-http, lazy resolvers, depth limit 6. N+1 batching (DataLoader) is deliberately left out for a read-only demo API.
+
 ### Phase 5: Persistent control plane and real-time dashboard feed (medium)
 **Goal:** the LB behaves like real infrastructure.
 - Persist servers, groups, rules, algorithm and load-test history in Postgres (a separate schema, `lb_config`), loaded at boot. Use Redis for hot runtime state.

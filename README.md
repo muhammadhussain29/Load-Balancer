@@ -59,9 +59,25 @@ curl -si "localhost:9000/api/products?limit=3" | grep -iE "x-cache|x-served-by"
 # Rate limiting: RateLimit-* headers on every response, 429 + Retry-After past the limit
 curl -si localhost:9000/api/system/info | grep -i ratelimit
 
+# Canary release: 10% of /api/categories goes to server-3 (x-canary: true|false)
+for i in $(seq 1 20); do curl -s -o /dev/null -D - localhost:9000/api/categories | grep -i x-canary; done
+
+# Server-Sent Events through the LB (live ticker; Ctrl+C to stop)
+curl -N localhost:9000/api/ticker/stream
+
+# WebSocket through the LB (Node 22 has a global WebSocket client)
+node -e 'const ws=new WebSocket("ws://localhost:9000/ws/ticker");ws.onmessage=e=>console.log(e.data.slice(0,120))'
+
+# GraphQL
+curl -s localhost:9000/graphql -H "Content-Type: application/json" \
+  -d '{"query":"{ products(first: 3, sort: RATING) { nodes { name price category { name } } } }"}'
+
 # Log in (seeded accounts) and place an order
 curl -s -H "Content-Type: application/json" \
   -d '{"email":"customer1@nexus.dev","password":"Password123!"}' localhost:9000/api/auth/login
+
+# Pay for an order with a signed webhook (run twice with the same --id to see idempotency)
+node scripts/send-webhook.mjs --order <orderId> --id evt_demo_1
 ```
 
 **Seeded accounts:** `admin@nexus.dev` / `Admin123!` (ADMIN), and `customer1..24@nexus.dev` / `Password123!` (CUSTOMER).
@@ -123,16 +139,18 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 | Area | Features |
 |---|---|
 | **Load balancing** | Round robin · smooth weighted round robin · random · weighted random · least connections · weighted least connections · IP hash · consistent hashing (virtual nodes). All switchable at runtime. |
-| **Routing** | Path (exact/prefix), header (exact/prefix/regex) and host rules; priority ordering; backend groups with fallback chains; HMAC-signed sticky sessions with TTL |
-| **Resilience** | Per-backend circuit breakers (5xx-aware); idempotency-aware retries on alternate backends; active health checks; zero-downtime draining; graceful shutdown; keep-alive pooling |
+| **Routing** | Path (exact/prefix), header (exact/prefix/regex) and host rules; priority ordering; backend groups with fallback chains; HMAC-signed sticky sessions with TTL; canary weights per rule |
+| **Protocols** | HTTP/1.1 streaming proxy; WebSocket upgrade tunnelling; unbuffered Server-Sent Events exempt from idle timeouts; request bodies streamed with a bounded replay buffer and a 413 cap |
+| **Resilience** | Per-backend circuit breakers (5xx-aware); idempotency-aware retries on alternate backends (connection errors and 502/503); active health checks; zero-downtime draining; graceful shutdown that closes long-lived streams; keep-alive pooling |
 | **Shared state (Redis)** | Distributed token-bucket rate limiting (atomic Lua, Redis clock) with in-memory fallback; cluster-wide policy; cluster event feed over pub/sub; optional second LB replica |
 | **Operations** | Live metrics and per-server distribution; request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
 | **Security** | SSRF-validated server registration; internal-path sandboxing; timing-safe admin API key; security headers; admin secrets kept server-side via the BFF |
-| **Shop API** | JWT auth with rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
+| **Shop API** | REST with JWT auth and rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
+| **More API types** | WebSocket ticker; SSE ticker and order-event streams (cross-replica via Redis pub/sub); read-only GraphQL with depth limiting; HMAC-signed idempotent payment webhooks; asynchronous BullMQ report jobs (202 + polling) |
 | **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling), Redis cache-aside with O(1) invalidation |
-| **Dashboard** | Overview KPIs, server fleet control, routing rule editor, traffic control (rate limits, cache, cluster events), algorithm switcher, load-testing console, analytics charts, request log |
+| **Dashboard** | Overview KPIs, server fleet control, routing rule editor with canary releases, traffic control (rate limits, cache, cluster events, live WebSocket ticker), algorithm switcher, load-testing console, analytics charts, request log |
 | **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
-| **Quality** | 50 load-balancer unit tests, 18 end-to-end integration tests, 45 API tests, ESLint/TypeScript clean |
+| **Quality** | 70 load-balancer unit tests, 21 end-to-end integration tests, 68 API tests, ESLint/TypeScript clean |
 
 ---
 
@@ -163,20 +181,36 @@ Seeded defaults (editable at runtime):
 | 5 | Header `x-version: v2` | `special` | server-3 |
 | 10 | Path prefix `/api/users` (sticky sessions on) | `users` | server-1, server-2 |
 | 20 | Path prefix `/api/products` | `products` | server-2, server-3 |
+| 25 | Path prefix `/api/categories`, **canary 10%** | `stable` (90%) / `special` (10%) | server-1, server-2 / server-3 |
 | 40 | Host `api.internal.local` | `users` | server-1, server-2 |
 | — | Everything else | `default` | all servers |
 
 - Groups fall back to `default` when none of their members are eligible.
+- **Canary weights:** a rule can send `weight`% of the requests it matches to a second group.
+  - The split is decided per request, not per client.
+  - If the canary group has no healthy servers, traffic stays on the stable group.
+  - A valid sticky-session cookie wins over the split.
+  - Responses carry `x-canary: true|false`.
+  - Editing other fields of a rule keeps its canary, and a group used as a canary target cannot be deleted.
 - `GET /api/dashboard/backend-groups` reports `missingServerIds` for members that aren't registered.
 
 ### Reliability
 
 - **Circuit breaker:** CLOSED → OPEN after 5 consecutive failures (connection errors or upstream 5xx) → HALF_OPEN after 10 s, which allows one probe request → CLOSED after 2 successful probes.
   - Eligibility checks have no side effects; a probe slot is claimed only when a request is actually sent.
-- **Retries:** at most 2, only on another eligible backend, and only when safe. Connection-refused failures are retried for any method; failures after the connection opened are retried only for idempotent methods; nothing is retried once response headers have been sent.
+- **Retries:** at most 2, only on another eligible backend, and only when safe.
+  - Connection-refused failures are retried for any method.
+  - Failures after the connection opened, and upstream `502`/`503` (`PROXY_RETRYABLE_STATUS_CODES`), are retried only for idempotent methods.
+  - Nothing is retried once response headers have been sent, or when the request body was too large to keep for replay.
+- **Request bodies:** streamed upstream with backpressure while up to `PROXY_REPLAY_BUFFER_BYTES` (1 MB) is kept for replay. Larger bodies stream through but are never retried. Bodies over `PROXY_MAX_BODY_BYTES` (10 MB) are rejected with 413, whether declared or chunked.
+- **Streaming:**
+  - **WebSocket upgrades** pass the same gates as HTTP: shutdown, internal-path block, rate limit, routing and affinity, circuit breaker, handshake retries. The sockets are then tunnelled.
+  - **Server-Sent Events** are flushed immediately and exempt from idle timeouts.
+  - A backend dying mid-response closes the client connection instead of hanging it.
+  - Long-lived streams are counted separately from active requests, so they don't block draining, and shutdown closes them at once.
 - **Health checks:** `GET /health` on every backend at a fixed interval. Unhealthy servers leave rotation and rejoin when they recover.
 - **Draining:** a draining server takes no new requests while in-flight ones finish. `drainFirst` removal deletes the server once it is idle.
-- **Graceful shutdown:** on SIGTERM, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
+- **Graceful shutdown:** on SIGTERM, open WebSocket and SSE streams are closed, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
 
 ### Rate limiting & shared state (`load-balancer/src/services`)
 
@@ -202,6 +236,8 @@ Seeded defaults (editable at runtime):
 | `GET\|PUT /rate-limit` | Rate-limit policy and limiter stats (PUT applies cluster-wide) |
 | `GET /events?limit&type` | Cluster event feed (type prefix filter, e.g. `server`, `circuit`, `admin`) |
 | `GET /cluster` | Instance id, Redis status, limiter backend |
+
+Rules accept an optional `canary: { enabled, targetGroup, weight }`, and `GET /overview` includes the counts of open WebSocket and SSE streams.
 | `GET\|POST /routes`, `PUT\|DELETE /routes/:id`, `POST /routes/reorder` | Routing rules |
 | `GET\|POST /backend-groups`, `PUT\|DELETE /backend-groups/:name` | Backend groups |
 | `GET\|POST /load-tests`, `GET /load-tests/active`, `GET /load-tests/:id`, `POST /load-tests/:id/stop` | Load testing |
@@ -223,6 +259,10 @@ TypeScript · Express 5 · Prisma 7 / Postgres · Redis (ioredis) · Zod · JWT 
 | Reviews | `GET\|POST /api/products/:id/reviews` |
 | Catalogue v2 | `GET /api/v2/products` or any `/api/products` request with `x-version: v2` (cursor pagination, money object, availability enum) |
 | Orders | `POST /api/orders` · `GET /api/orders` · `GET /api/orders/:id` · `PATCH /api/orders/:id/status` |
+| Realtime | `WS /ws/ticker` · `GET /api/ticker/stream` (SSE) · `POST /api/orders/stream-ticket` · `GET /api/orders/stream` (SSE) · `GET /api/realtime/status` |
+| Webhooks | `POST /api/webhooks/payments` (HMAC-signed) |
+| Jobs | `POST /api/reports/sales` (admin, 202 Accepted) · `GET /api/jobs/:id` (admin) |
+| GraphQL | `GET\|POST /graphql` (products, product, categories, me, user) |
 
 **Product query parameters:** `q`, `category`, `minPrice`, `maxPrice`, `inStock`, `sort=newest|price_asc|price_desc|rating|name`, `page`, `limit`.
 
@@ -243,6 +283,21 @@ TypeScript · Express 5 · Prisma 7 / Postgres · Redis (ioredis) · Zod · JWT 
   - Every response carries `x-served-by`.
   - Uploads go to a shared volume.
   - The database client is lazy, so `/health` and the failure simulation keep working even when Postgres is down; data endpoints then return 503.
+- **Realtime fan-out:** events happen on whichever replica handled a request, but clients are connected to arbitrary replicas. A bus on Redis pub/sub, with an in-process fallback, delivers every event to every replica.
+  - **Ticker:** one replica produces ticks at a time. Replicas compete for a Redis lease; if the leader dies, another takes over within a few intervals and continues from shared state.
+  - **WebSocket protocol:** messages are `welcome`, `tick`, `{type:"ping"}` → `pong`, and `{type:"subscribe", symbols:[...]}`. The server pings to detect dead connections.
+- **Order stream auth:** a browser `EventSource` can't send headers, so clients swap their access token for a **single-use, 60-second ticket** (`POST /api/orders/stream-ticket`, stored in Redis) and open `/api/orders/stream?ticket=…`. Bearer tokens also work. Admins receive every order, customers only their own.
+- **Webhooks:**
+  - Signed like Stripe's: `X-Nexus-Signature: t=<unix>,v1=<HMAC-SHA256(secret, "<t>.<raw body>")>`. The HMAC covers the raw bytes and uses a timing-safe comparison, with a 5-minute replay window.
+  - The event id is written to `webhook_events` before processing, so concurrent redeliveries are applied once.
+  - `payment.succeeded` → PAID; `payment.failed` → CANCELLED and restocked.
+  - Business no-ops return 200; infrastructure errors return 5xx so the provider retries.
+  - `scripts/send-webhook.mjs` signs and sends test events.
+- **Jobs:**
+  - Each replica runs a BullMQ worker, so a report accepted by server-1 may be processed by server-2 and polled through server-3. Job state lives in Redis.
+  - Responses report `requestedVia` and `processedBy`.
+  - Redis runs with `noeviction` because BullMQ requires it.
+- **GraphQL:** resolvers are lazy (nested fields are only queried when selected), `first` is capped at 50, and a validation rule rejects queries deeper than 6 levels. `me` and `user` follow the REST RBAC rules.
 - The **failure/latency simulation** (`/_simulation`) is internal. The load balancer blocks it from the public internet.
 
 ---
@@ -255,9 +310,9 @@ Next.js 16 (App Router) · React 19 · Tailwind CSS 4 · Recharts.
 |---|---|
 | Overview | KPIs, success rate, circuit and draining alerts, recent activity, test-request button |
 | Servers | Add, edit or remove backends; enable, disable, drain; reset circuits; simulate latency or failures |
-| Routing | Rule table with priorities, add/edit/delete/reorder, backend groups |
+| Routing | Rule table with priorities, add/edit/delete/reorder, canary releases (group and weight slider), backend groups |
 | Algorithms | Strategy catalogue and live hot-switching |
-| Traffic Control | Redis/instance status, cluster-wide rate-limit policy editor, limiter stats, cache hit rate, live cluster event feed |
+| Traffic Control | Redis/instance status, live price ticker over a WebSocket proxied by the LB (serving replica and tick producer), open stream counts, cluster-wide rate-limit policy editor, limiter stats, cache hit rate, live cluster event feed |
 | Load Testing | Configure and run concurrent load tests; live progress; p50/p95/p99; history |
 | Analytics | Throughput and latency time series, distribution, per-server comparison |
 | Requests Log | Paginated, filterable request history with detail view |
@@ -275,6 +330,7 @@ Root `.env` (used by Compose; see `.env.example`):
 | `ADMIN_API_KEY` | Required. Protects load-balancer mutations; the BFF uses it server-side. |
 | `AFFINITY_SECRET` | HMAC secret for sticky-session cookies. Falls back to `ADMIN_API_KEY`. |
 | `JWT_SECRET` | Required. Signs Shop API access tokens. |
+| `WEBHOOK_SECRET` | Required. HMAC secret for payment webhooks (also read by `scripts/send-webhook.mjs`). |
 | `POSTGRES_PASSWORD`, `POSTGRES_PORT` | Database credentials and published host port (default 5433) |
 | `REDIS_PORT` | Published Redis host port (default 6380) |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_CAPACITY`, `RATE_LIMIT_REFILL_PER_SEC` | Initial rate-limit policy (`true`, `200`, `100`) |
@@ -291,6 +347,8 @@ Root `.env` (used by Compose; see `.env.example`):
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` |
 | `HEALTH_CHECK_INTERVAL_MS` / `HEALTH_CHECK_TIMEOUT_MS` | `5000` / `2000` |
 | `PROXY_TIMEOUT_MS`, `PROXY_MAX_RETRIES` | `10000`, `2` |
+| `PROXY_MAX_BODY_BYTES`, `PROXY_REPLAY_BUFFER_BYTES` | `10485760` (10 MB), `1048576` (1 MB) |
+| `PROXY_RETRYABLE_STATUS_CODES` | `502,503` |
 | `CB_FAILURE_THRESHOLD`, `CB_OPEN_DURATION_MS`, `CB_RECOVERY_SUCCESS_THRESHOLD`, `CB_COUNT_5XX` | `5`, `10000`, `2`, `true` |
 | `REQUEST_HISTORY_LIMIT` | `100` |
 | `LOAD_TEST_MAX_REQUESTS`, `LOAD_TEST_MAX_CONCURRENCY` | `100000`, `500` |
@@ -310,7 +368,9 @@ Root `.env` (used by Compose; see `.env.example`):
 | `DATABASE_URL` | unset → data endpoints return 503 |
 | `JWT_SECRET` | dev default; **required** in production |
 | `JWT_ACCESS_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` | `900`, `7` |
-| `REDIS_URL`, `CACHE_TTL_SECONDS` | unset → `X-Cache: BYPASS`; `60` |
+| `REDIS_URL`, `CACHE_TTL_SECONDS` | unset → `X-Cache: BYPASS`, local-only realtime, no jobs; `60` |
+| `WEBHOOK_SECRET`, `WEBHOOK_TOLERANCE_SECONDS` | dev default (**required** in production); `300` |
+| `TICKER_INTERVAL_MS`, `JOBS_ENABLED` | `1000`, `true` |
 | `UPLOAD_DIR`, `LOG_LEVEL`, `RESPONSE_DELAY` | `uploads`, `info`, `0` |
 
 </details>
@@ -321,9 +381,9 @@ Root `.env` (used by Compose; see `.env.example`):
 
 | Suite | Command | Covers |
 |---|---|---|
-| LB unit tests (50) | `npm run test:unit-all` | Strategies, routing and affinity, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped) |
-| Integration (18) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting |
-| Shop API (45) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, response caching and invalidation. Needs Postgres and Redis (`docker compose up -d postgres redis`). |
+| LB unit tests (70) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), and the proxy data path against in-process backends: body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling |
+| Integration (21) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting, 90/10 canary over 1000 requests, WebSocket and SSE end to end |
+| Shop API (68) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, caching, WebSocket/SSE realtime with stream tickets, signed idempotent webhooks, BullMQ jobs, GraphQL (RBAC, depth limit). Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
 | Frontend | `cd frontend && npx eslint src && npx tsc --noEmit` | Lint and types |
 
@@ -353,7 +413,7 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 ├── .env.example
 ├── load-balancer/              # L7 proxy + management API (Node.js, ESM)
 │   └── src/
-│       ├── proxy/              # streaming reverse proxy, retries, breaker feedback
+│       ├── proxy/              # streaming reverse proxy, body replay, WebSocket upgrades, stream registry
 │       ├── strategies/         # 8 algorithms + strategy manager
 │       ├── routing/            # rule engine, backend groups, HMAC session affinity
 │       ├── core/               # server pool, circuit breaker, shutdown manager
@@ -363,7 +423,8 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 ├── backend-server/             # Shop API (TypeScript)
 │   ├── prisma/                 # schema + migrations
 │   ├── src/
-│   │   ├── modules/            # auth, users, categories, products (+reviews, v2), orders, system
+│   │   ├── modules/            # auth, users, categories, products (+reviews, v2), orders, realtime, webhooks, jobs, graphql, system
+│   │   ├── realtime/           # cross-replica bus, leader-elected ticker, WebSocket server, SSE, stream tickets
 │   │   ├── middleware/         # auth guards, simulation, request context, error handler
 │   │   ├── lib/                # prisma, redis cache, logger, tokens, http helpers, zod
 │   │   ├── docs/openapi.ts     # OpenAPI 3.1 from Zod schemas
@@ -371,7 +432,7 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 │   └── tests/                  # Vitest + Supertest
 ├── frontend/                   # Next.js dashboard + BFF (src/app/api/[...path])
 ├── tests/                      # LB unit + end-to-end integration tests
-├── scripts/compose-smoke.mjs
+├── scripts/                    # compose-smoke.mjs, send-webhook.mjs
 ├── infra/postgres/init.sql     # creates the test database
 └── docs/                       # audit, execution plan and phase reports
 ```
@@ -389,8 +450,8 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 | 1 | Docker images, compose stack, health-gated startup, smoke test | ✅ Done |
 | 2 | TypeScript Shop API, Postgres/Prisma, auth, orders, OpenAPI, 38 API tests | ✅ Done |
 | 3 | Redis: response caching (`X-Cache`), distributed rate limiting, cluster events, second LB replica | ✅ Done |
-| 4 | WebSocket/SSE proxying, streaming endpoints, canary weights | ⏳ Next |
-| 5 | Persistent control plane, admin audit log, SSE dashboard feed, health thresholds | Planned |
+| 4 | WebSocket/SSE proxying, B4/B6 fixes, canary weights; WebSocket, SSE, GraphQL, webhook and job APIs | ✅ Done |
+| 5 | Persistent control plane, admin audit log, SSE dashboard feed, health thresholds | ⏳ Next |
 | 6 | Dashboard redesign: design system, live topology view, chaos panel | Planned |
 | 7 | Observability: Prometheus, Grafana, structured logs, tracing, k6 benchmarks | Planned |
 | 8 | Dashboard auth/RBAC, CI pipeline, final docs | Planned |
@@ -399,4 +460,4 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 
 - **No dashboard login yet:** anyone who can open the dashboard has admin rights through the BFF. Run it locally only until Phase 8.
 - **Load-balancer state is in memory:** rules, server changes, metrics and test history reset on restart (Phase 5).
-- **HTTP/1.1 request/response only:** WebSocket upgrades are not proxied yet (Phase 4).
+- **No HTTP/2 or TLS termination at the LB:** HTTP/1.1 (with WebSocket and SSE) only. TLS is expected in front of it.
