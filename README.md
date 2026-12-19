@@ -156,7 +156,7 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 | **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling), Redis cache-aside with O(1) invalidation |
 | **Dashboard** | Overview KPIs, server fleet control, routing rule editor with canary releases, traffic control (rate limits, cache, cluster events, live WebSocket ticker), algorithm switcher, load-testing console, analytics charts, request log |
 | **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
-| **Quality** | 81 load-balancer unit tests, 21 end-to-end integration tests, 69 API tests, ESLint/TypeScript clean |
+| **Quality** | 83 load-balancer unit tests, 21 end-to-end integration tests, 69 API tests, ESLint/TypeScript clean |
 
 ---
 
@@ -434,7 +434,7 @@ Root `.env` (used by Compose; see `.env.example`):
 
 | Suite | Command | Covers |
 |---|---|---|
-| LB unit tests (81) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), the proxy data path against in-process backends (body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling), health rise/fall thresholds, and the control plane against Postgres in a throwaway schema (seed-once, write-before-response with audit rows, restart reload, replica diffs that keep runtime state, audit paging, the dashboard stream, and revert + 503 during a database outage; skipped without Postgres) |
+| LB unit tests (83) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), the proxy data path against in-process backends (body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling), health rise/fall thresholds, and the control plane against Postgres in a throwaway schema (seed-once, write-before-response with audit rows, restart reload, replica diffs that keep runtime state, audit paging, the dashboard stream, and revert + 503 during a database outage; skipped without Postgres) |
 | Integration (21) | `npm run test:integration` | Spawns 3 backends (on Redis DB 3, job worker off, so a running compose stack is unaffected) and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting, 90/10 canary over 1000 requests, WebSocket and SSE end to end |
 | Shop API (69) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, caching, WebSocket/SSE realtime with stream tickets, signed idempotent webhooks, BullMQ jobs, GraphQL (RBAC, depth and cost limits). Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
