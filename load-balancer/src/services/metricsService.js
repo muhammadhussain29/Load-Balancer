@@ -316,9 +316,9 @@ class MetricsService {
         average_response_time: b.average_response_time,
         min_response_time: b.min_response_time !== null ? b.min_response_time : 0,
         max_response_time: b.max_response_time !== null ? b.max_response_time : 0,
-        server_1: b.servers["server-1"] || 0,
-        server_2: b.servers["server-2"] || 0,
-        server_3: b.servers["server-3"] || 0
+        bucket_time: b.bucket_time,
+        // Per-server request counts for this bucket, keyed by server_id (works for any number of servers)
+        servers: { ...b.servers }
       }))
     };
   }

@@ -10,9 +10,10 @@ export interface TimeSeriesBucket {
   average_response_time: number;
   min_response_time: number;
   max_response_time: number;
-  server_1: number;
-  server_2: number;
-  server_3: number;
+  /** Bucket start as epoch milliseconds (format on the client in the viewer's timezone). */
+  bucket_time: number;
+  /** Requests per server_id within this bucket. */
+  servers: Record<string, number>;
 }
 
 /**

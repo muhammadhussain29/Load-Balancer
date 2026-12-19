@@ -1,5 +1,6 @@
 "use client";
 
+import { formatBucketTime } from "@/lib/format";
 import React from "react";
 import {
   ResponsiveContainer,
@@ -61,7 +62,7 @@ export function LatencyTrendLineChart({
   timeSeries,
 }: LatencyTrendLineChartProps) {
   const chartData = timeSeries.map((bucket) => ({
-    time: bucket.time_label,
+    time: formatBucketTime(bucket.bucket_time, bucket.time_label),
     "Avg Response Time": bucket.average_response_time,
     "Max Response Time": bucket.max_response_time,
     "Min Response Time": bucket.min_response_time,

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatBucketTime } from "@/lib/format";
 import React from "react";
 import {
   ResponsiveContainer,
@@ -61,7 +62,7 @@ export function ThroughputAreaChart({
   timeSeries,
 }: ThroughputAreaChartProps) {
   const chartData = timeSeries.map((bucket) => ({
-    time: bucket.time_label,
+    time: formatBucketTime(bucket.bucket_time, bucket.time_label),
     "Total Requests": bucket.total_requests,
     "Successful Requests": bucket.successful_requests,
     "Failed Requests": bucket.failed_requests,
