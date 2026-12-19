@@ -1,3 +1,4 @@
+import { INTERNAL_TRAFFIC_HEADER, INTERNAL_TRAFFIC_TOKEN } from "../utils/internalToken.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -202,6 +203,8 @@ export class LoadTestRun {
       const outgoingHeaders = {
         ...this.headers,
         "x-load-test-id": this.testId,
+        // Lets the load balancer's own load tests bypass client rate limiting
+        [INTERNAL_TRAFFIC_HEADER]: INTERNAL_TRAFFIC_TOKEN,
         "x-request-id": requestId,
         "user-agent": "nexus-load-generator/1.0"
       };

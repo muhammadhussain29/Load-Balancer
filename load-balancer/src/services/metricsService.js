@@ -13,6 +13,9 @@ class MetricsService {
     this.successfulRequests = 0;
     this.failedRequests = 0;
     this.totalRetries = 0;
+    this.rateLimitedRequests = 0;
+    // Backend cache outcomes observed on proxied responses (X-Cache header)
+    this.cache = { hits: 0, misses: 0, bypass: 0 };
     this.totalResponseTime = 0;
     this.minResponseTime = null;
     this.maxResponseTime = null;
@@ -66,13 +69,21 @@ class MetricsService {
     responseTimeMs = 0,
     success,
     error = null,
-    retries = 0
+    retries = 0,
+    rateLimited = false,
+    cacheStatus = null
   }) {
     this.totalRequests += 1;
+    // Rejections by policy are tracked separately and are not counted as failures
+    if (rateLimited) this.rateLimitedRequests += 1;
+    const cache = typeof cacheStatus === "string" ? cacheStatus.toUpperCase() : null;
+    if (cache === "HIT") this.cache.hits += 1;
+    else if (cache === "MISS") this.cache.misses += 1;
+    else if (cache === "BYPASS") this.cache.bypass += 1;
 
     if (success) {
       this.successfulRequests += 1;
-    } else {
+    } else if (!rateLimited) {
       this.failedRequests += 1;
     }
 
@@ -114,7 +125,9 @@ class MetricsService {
       response_time_ms: Number(responseTimeMs.toFixed(2)),
       success,
       error,
-      retries
+      retries,
+      rate_limited: rateLimited,
+      cache_status: cache
     };
 
     this.recentRequests.unshift(logItem);
@@ -146,6 +159,9 @@ class MetricsService {
         average_response_time: 0,
         min_response_time: null,
         max_response_time: null,
+        rate_limited: 0,
+        cache_hits: 0,
+        cache_misses: 0,
         servers: {}
       };
       this.timeBuckets.push(currentBucket);
@@ -157,7 +173,7 @@ class MetricsService {
     currentBucket.total_requests += 1;
     if (success) {
       currentBucket.successful_requests += 1;
-    } else {
+    } else if (!rateLimited) {
       currentBucket.failed_requests += 1;
     }
     currentBucket.total_response_time += responseTimeMs;
@@ -180,6 +196,21 @@ class MetricsService {
     if (serverId) {
       currentBucket.servers[serverId] = (currentBucket.servers[serverId] || 0) + 1;
     }
+    if (rateLimited) currentBucket.rate_limited += 1;
+    if (cache === "HIT") currentBucket.cache_hits += 1;
+    else if (cache === "MISS") currentBucket.cache_misses += 1;
+  }
+
+  /** Hit ratio over cacheable responses (HIT + MISS) seen from backends. */
+  getCacheStats() {
+    const { hits, misses, bypass } = this.cache;
+    const lookups = hits + misses;
+    return {
+      hits,
+      misses,
+      bypass,
+      hit_rate: lookups > 0 ? Number(((hits / lookups) * 100).toFixed(1)) : 0
+    };
   }
 
   /**
@@ -208,6 +239,8 @@ class MetricsService {
       successful_requests: this.successfulRequests,
       failed_requests: this.failedRequests,
       total_retries: this.totalRetries,
+      rate_limited_requests: this.rateLimitedRequests,
+      cache: this.getCacheStats(),
       active_servers: activeServers.length,
       total_servers: allServers.length,
       average_response_time: avgResponseTime
@@ -317,6 +350,9 @@ class MetricsService {
         min_response_time: b.min_response_time !== null ? b.min_response_time : 0,
         max_response_time: b.max_response_time !== null ? b.max_response_time : 0,
         bucket_time: b.bucket_time,
+        rate_limited: b.rate_limited,
+        cache_hits: b.cache_hits,
+        cache_misses: b.cache_misses,
         // Per-server request counts for this bucket, keyed by server_id (works for any number of servers)
         servers: { ...b.servers }
       }))

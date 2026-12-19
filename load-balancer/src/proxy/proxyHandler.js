@@ -9,6 +9,7 @@ import { shutdownManager } from "../core/shutdownManager.js";
 import { isProtectedInternalPath } from "../utils/pathSecurity.js";
 import { errorResponse } from "../utils/response.js";
 import { routeRuleEngine } from "../routing/routeRuleEngine.js";
+import { INTERNAL_TRAFFIC_HEADER } from "../utils/internalToken.js";
 
 // Standard HTTP hop-by-hop headers that should not be forwarded
 const HOP_BY_HOP_HEADERS = new Set([
@@ -23,7 +24,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 // Sensitive management headers that must never leak from proxy to backends
-const SENSITIVE_FORWARD_HEADERS = new Set(["x-api-key"]);
+const SENSITIVE_FORWARD_HEADERS = new Set(["x-api-key", INTERNAL_TRAFFIC_HEADER]);
 
 /**
  * Dedicated keep-alive HTTP Agent for proxying to backend servers.
@@ -336,6 +337,7 @@ export function handleProxyRequest(req, res) {
       responseHeaders["x-request-id"] = requestId;
       responseHeaders["x-served-by"] = backend.server_id;
       responseHeaders["x-target-group"] = routingDecision.targetGroup;
+      responseHeaders["x-lb-instance"] = config.instanceId;
       if (routingDecision.matchedRule) {
         responseHeaders["x-matched-rule"] = routingDecision.matchedRule.id;
       }
@@ -380,7 +382,8 @@ export function handleProxyRequest(req, res) {
           responseTimeMs: duration,
           success,
           error: success ? null : `Backend returned status ${statusCode}`,
-          retries: attempt
+          retries: attempt,
+          cacheStatus: backendRes.headers["x-cache"] || null
         });
 
         console.log(

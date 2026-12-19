@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import os from "node:os";
 
 /**
  * Centralized configuration for the HTTP Load Balancer.
@@ -121,6 +122,20 @@ export const config = {
     proxyMaxSockets: parseInt(process.env.PROXY_MAX_SOCKETS || "100", 10),
     proxyMaxFreeSockets: parseInt(process.env.PROXY_MAX_FREE_SOCKETS || "20", 10),
     proxyConnectTimeoutMs: parseInt(process.env.PROXY_CONNECT_TIMEOUT_MS || "2000", 10)
+  },
+  // Shared state (rate-limit buckets, cluster event bus). Optional: everything degrades
+  // to per-instance in-memory behaviour when Redis is not configured or unreachable.
+  redis: {
+    url: process.env.REDIS_URL || null,
+    keyPrefix: process.env.REDIS_KEY_PREFIX || "nexus:lb:"
+  },
+  // Identifies this load balancer replica in shared events and responses
+  instanceId: process.env.LB_INSTANCE_ID || os.hostname(),
+  rateLimit: {
+    enabled: process.env.RATE_LIMIT_ENABLED !== "false",
+    // Token bucket per client IP: burst capacity and sustained refill rate
+    capacity: parseInt(process.env.RATE_LIMIT_CAPACITY || "200", 10),
+    refillPerSecond: parseFloat(process.env.RATE_LIMIT_REFILL_PER_SEC || "100")
   },
   servers: parseBackendServers()
 };
