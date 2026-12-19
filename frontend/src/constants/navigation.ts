@@ -1,7 +1,7 @@
 export interface NavItem {
   title: string;
   href: string;
-  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route";
+  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route" | "ShieldCheck";
   description: string;
 }
 
@@ -23,6 +23,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     href: "/routing",
     iconName: "Route",
     description: "Path, header, host rules & session affinity",
+  },
+  {
+    title: "Traffic Control",
+    href: "/traffic",
+    iconName: "ShieldCheck",
+    description: "Rate limiting, caching & cluster events",
   },
   {
     title: "Algorithms",

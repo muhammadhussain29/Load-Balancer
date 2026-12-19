@@ -1,3 +1,5 @@
+import type { CacheStats, RateLimitPolicy, RedisStatus } from "./cluster";
+
 /**
  * Overview statistics returned by GET /api/dashboard/overview.
  */
@@ -11,4 +13,11 @@ export interface LoadBalancerOverview {
   active_servers: number;
   total_servers: number;
   average_response_time: number;
+  /** Requests rejected with 429 by the client rate limiter (not counted as failures) */
+  rate_limited_requests?: number;
+  /** Backend cache outcomes observed on proxied responses (X-Cache) */
+  cache?: CacheStats;
+  instance_id?: string;
+  redis?: RedisStatus;
+  rate_limit?: RateLimitPolicy;
 }

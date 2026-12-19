@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   RefreshCw,
   ZapOff,
+  Zap,
+  Ban,
 } from "lucide-react";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { KpiCard } from "@/components/dashboard/KpiCard";
@@ -109,8 +111,8 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* 7 Reusable KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+      {/* KPI Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {/* Total Requests */}
         <KpiCard
           title="Total Requests"
@@ -139,7 +141,7 @@ export default function DashboardPage() {
         <KpiCard
           title="Failed"
           value={overview?.failed_requests?.toLocaleString() ?? 0}
-          description="HTTP 4xx & 5xx"
+          description="Errors (excl. 429)"
           icon={<XCircle className="h-4 w-4" />}
           iconColor="text-rose-600 dark:text-rose-400"
           iconBg="bg-rose-50 dark:bg-rose-950/60"
@@ -175,6 +177,30 @@ export default function DashboardPage() {
           iconBg="bg-blue-50 dark:bg-blue-950/60"
           badgeText="Healthy"
           badgeVariant="success"
+          loading={loading}
+        />
+
+        {/* Cache Hit Rate (backend X-Cache, Redis) */}
+        <KpiCard
+          title="Cache Hit Rate"
+          value={`${overview?.cache?.hit_rate ?? 0}%`}
+          description={`${overview?.cache?.hits ?? 0} hits / ${overview?.cache?.misses ?? 0} misses`}
+          icon={<Zap className="h-4 w-4" />}
+          iconColor="text-teal-600 dark:text-teal-400"
+          iconBg="bg-teal-50 dark:bg-teal-950/60"
+          loading={loading}
+        />
+
+        {/* Rate limited (429) */}
+        <KpiCard
+          title="Rate Limited"
+          value={overview?.rate_limited_requests?.toLocaleString() ?? 0}
+          description="Rejected with 429"
+          icon={<Ban className="h-4 w-4" />}
+          iconColor="text-orange-600 dark:text-orange-400"
+          iconBg="bg-orange-50 dark:bg-orange-950/60"
+          badgeText={(overview?.rate_limited_requests || 0) > 0 ? "Throttling" : "None"}
+          badgeVariant={(overview?.rate_limited_requests || 0) > 0 ? "warning" : "default"}
           loading={loading}
         />
 
