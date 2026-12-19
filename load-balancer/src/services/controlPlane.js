@@ -4,9 +4,13 @@ import { serverPool as defaultServerPool } from "../core/serverPool.js";
 import { routeRuleEngine as defaultRuleEngine } from "../routing/routeRuleEngine.js";
 import { strategyManager as defaultStrategyManager } from "../strategies/strategyManager.js";
 import { eventBus } from "./eventBus.js";
+import { checkAdminKey } from "../middleware/auth.js";
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const AUDIT_MEMORY_LIMIT = 500;
+// Unauthorised attempts: at most this many stored per minute, the rest only counted
+const DENIED_PER_MINUTE = 10;
+const RECONCILE_MS = 30000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Entity kind → table. Every table has the same shape: id, data (jsonb), timestamps. */
@@ -140,6 +144,8 @@ export class ControlPlane {
     this.nextLocalAuditId = 1;
     this.queue = Promise.resolve();
     this.auditQueue = Promise.resolve();
+    this.denied = { windowStart: 0, inWindow: 0, suppressed: 0 };
+    this.reconcileTimer = null;
     this.onHealthProbe = null;
   }
 
@@ -232,6 +238,8 @@ export class ControlPlane {
       max: 5,
       connectionTimeoutMillis: 3000,
       idleTimeoutMillis: 30000,
+      // A stalled database must fail writes (503) instead of hanging admin requests
+      query_timeout: 5000,
       application_name: `nexus-lb-${config.instanceId}`
     });
     // Idle clients can error when Postgres restarts; queries report their own errors
@@ -267,7 +275,41 @@ export class ControlPlane {
       );
     });
     console.log(`[ControlPlane] ${summary}`);
+    // Pub/sub can drop messages (Redis outage, reconnects, the gap before subscribing),
+    // so replicas also re-read the store periodically and apply any difference
+    this.reconcileTimer = setInterval(() => void this.reconcile(), RECONCILE_MS);
+    this.reconcileTimer.unref?.();
     return this.status();
+  }
+
+  /** Loads the whole stored configuration and applies whatever differs from memory. */
+  async reconcile() {
+    if (!this.enabled) return 0;
+    return this.exclusive(async () => {
+      try {
+        const stored = await this.readAll(this.db);
+        const changes = diffConfig(this.capture(), stored);
+        for (const c of changes) this.apply(c.entity, c.id, c.after);
+        if (changes.length > 0) {
+          console.log(`[ControlPlane] reconciled ${changes.length} change(s) missed from other replicas`);
+        }
+        return changes.length;
+      } catch (err) {
+        this.lastError = err.message;
+        return 0;
+      }
+    });
+  }
+
+  async readAll(queryable) {
+    const stored = {};
+    for (const entity of ENTITIES) {
+      const { rows } = await queryable.query(`SELECT id, data FROM ${this.t(entity)} ORDER BY created_at, id`);
+      stored[entity] = new Map(rows.map((r) => [r.id, r.data]));
+    }
+    // Settings only ever change value; a setting missing from the store keeps its default
+    for (const [id, v] of this.capture().setting) if (!stored.setting.has(id)) stored.setting.set(id, v);
+    return stored;
   }
 
   async migrate() {
@@ -321,15 +363,9 @@ export class ControlPlane {
         return `seeded schema '${this.schema}' with the default configuration`;
       }
 
-      const stored = {};
-      for (const entity of ENTITIES) {
-        const { rows } = await client.query(`SELECT id, data FROM ${this.t(entity)} ORDER BY created_at, id`);
-        stored[entity] = new Map(rows.map((r) => [r.id, r.data]));
-      }
+      const stored = await this.readAll(client);
       await client.query("COMMIT");
 
-      // Settings only ever change value; a setting missing from the store keeps its default
-      if (stored.setting) for (const [id, v] of this.capture().setting) if (!stored.setting.has(id)) stored.setting.set(id, v);
       const changes = diffConfig(this.capture(), stored);
       for (const c of changes) this.apply(c.entity, c.id, c.after);
       return `loaded configuration from '${this.schema}': ${stored.server.size} servers, ${stored.group.size} groups, ${stored.rule.size} rules, algorithm ${this.strategyManager.getActiveAlgorithmId()}`;
@@ -363,6 +399,7 @@ export class ControlPlane {
   /** Writes the changes and the audit row in one transaction. */
   async persist(changes, audit) {
     const client = await this.db.connect();
+    let failure;
     try {
       await client.query("BEGIN");
       for (const c of changes) {
@@ -374,11 +411,13 @@ export class ControlPlane {
       this.lastWriteAt = new Date().toISOString();
       this.lastError = null;
     } catch (err) {
+      failure = err;
       await client.query("ROLLBACK").catch(() => {});
       this.lastError = err.message;
       throw err;
     } finally {
-      client.release();
+      // A connection that failed mid-transaction is discarded rather than reused
+      client.release(failure);
     }
   }
 
@@ -425,6 +464,27 @@ export class ControlPlane {
         audit.id = `local-${this.nextLocalAuditId++}`;
         this.remember(audit);
       });
+  }
+
+  /** Audits a rejected credential: sampled, without the request body. */
+  recordDenied(req, status) {
+    const now = Date.now();
+    if (now - this.denied.windowStart >= 60000) {
+      this.denied = { windowStart: now, inWindow: 0, suppressed: this.denied.suppressed };
+    }
+    if (this.denied.inWindow >= DENIED_PER_MINUTE) {
+      this.denied.suppressed += 1;
+      return;
+    }
+    this.denied.inWindow += 1;
+    const audit = this.auditEntry(req, status, []);
+    audit.request = undefined;
+    audit.outcome = status === 401 || status === 403 ? "denied" : audit.outcome;
+    if (this.denied.suppressed > 0) {
+      audit.request = { suppressed_since_last: this.denied.suppressed };
+      this.denied.suppressed = 0;
+    }
+    this.recordAudit(audit);
   }
 
   remember(audit) {
@@ -510,6 +570,11 @@ export class ControlPlane {
   middleware() {
     return (req, res, next) => {
       if (!MUTATING.has(req.method)) return next();
+      // Unauthorised requests never wait behind admin writes and cost at most a few rows
+      if (checkAdminKey(req) !== "ok") {
+        res.once("finish", () => this.recordDenied(req, res.statusCode));
+        return next();
+      }
       this.exclusive(
         () =>
           new Promise((release) => {
@@ -644,6 +709,7 @@ export class ControlPlane {
   }
 
   async close() {
+    clearInterval(this.reconcileTimer);
     if (this.db) await this.db.end().catch(() => {});
     this.db = null;
     if (this.state === "ready") this.state = "closed";

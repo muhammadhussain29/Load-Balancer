@@ -188,6 +188,26 @@ await test("changes from another replica are applied as a diff, keeping runtime 
   s1.healthy = true;
 });
 
+await test("periodic reconcile applies changes whose notification was lost", async () => {
+  await q(`UPDATE S.servers SET data = jsonb_set(data, '{weight}', '9') WHERE id = 'server-1'`);
+  assert.equal(await controlPlane.reconcile(), 1);
+  assert.equal(serverPool.getServerById("server-1").weight, 9);
+  assert.equal(await controlPlane.reconcile(), 0, "nothing left to apply");
+});
+
+await test("unauthorised attempts skip the write queue and are sampled", async () => {
+  const before = (await q("SELECT count(*)::int AS n FROM S.audit_log WHERE outcome = 'denied'"))[0].n;
+  const statuses = await Promise.all(
+    Array.from({ length: 25 }, () => call("PUT", "/algorithm", { algorithm: "random" }, { auth: false }).then((r) => r.status))
+  );
+  assert.ok(statuses.every((s) => s === 401));
+  await sleep(300);
+  const stored = (await q("SELECT count(*)::int AS n FROM S.audit_log WHERE outcome = 'denied'"))[0].n - before;
+  assert.ok(stored >= 1 && stored <= 10, `stored ${stored} denied rows`);
+  const [row] = await q("SELECT request FROM S.audit_log WHERE outcome = 'denied' ORDER BY id DESC LIMIT 1");
+  assert.equal(row.request, null, "no request body stored for denied attempts");
+});
+
 await test("audit log API pages newest first with a cursor and filters", async () => {
   const page1 = await call("GET", "/audit?limit=2");
   assert.equal(page1.status, 200);

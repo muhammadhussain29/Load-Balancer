@@ -47,6 +47,8 @@ const server = app.listen(config.port, () => {
     redisClient
       .connect()
       .then(() => eventBus.start())
+      // Catch up on configuration changes published before this replica subscribed
+      .then(() => controlPlane.reconcile())
       .catch((err) => console.warn(`[Redis] initial connection failed: ${err.message}`))
       // Emitted after connecting so other replicas see this instance join
       .finally(() => announceStart());

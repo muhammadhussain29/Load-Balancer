@@ -11,13 +11,8 @@ import { errorResponse } from "../utils/response.js";
  * 2. 'Authorization: Bearer <token>' or 'Authorization: ApiKey <token>'
  * 3. 'admin_api_key' cookie
  */
-export function requireAdminAuth(req, res, next) {
-  const configuredKey = config.adminApiKey;
-
-  if (!configuredKey) {
-    return errorResponse(res, "Authentication error: admin key is not configured", 500);
-  }
-
+/** Extracts the admin key from the x-api-key header, Authorization header or cookie. */
+function providedAdminKey(req) {
   let providedKey = req.headers["x-api-key"];
 
   // Inspect Authorization header
@@ -42,19 +37,34 @@ export function requireAdminAuth(req, res, next) {
       }
     }
   }
+  return typeof providedKey === "string" && providedKey.trim() ? providedKey.trim() : null;
+}
 
-  // Reject missing credentials
-  if (!providedKey || typeof providedKey !== "string" || !providedKey.trim()) {
-    return errorResponse(res, "Unauthorized: missing admin API key", 401);
-  }
-
+/**
+ * Checks the admin key without responding.
+ * @returns {"ok"|"missing"|"invalid"|"unconfigured"}
+ */
+export function checkAdminKey(req) {
+  const configuredKey = config.adminApiKey;
+  if (!configuredKey) return "unconfigured";
+  const providedKey = providedAdminKey(req);
+  if (!providedKey) return "missing";
   // Timing-safe comparison to prevent timing attacks
   const expectedHash = crypto.createHash("sha256").update(configuredKey).digest();
-  const providedHash = crypto.createHash("sha256").update(providedKey.trim()).digest();
+  const providedHash = crypto.createHash("sha256").update(providedKey).digest();
+  return crypto.timingSafeEqual(expectedHash, providedHash) ? "ok" : "invalid";
+}
 
-  if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+export function requireAdminAuth(req, res, next) {
+  const result = checkAdminKey(req);
+  if (result === "unconfigured") {
+    return errorResponse(res, "Authentication error: admin key is not configured", 500);
+  }
+  if (result === "missing") {
+    return errorResponse(res, "Unauthorized: missing admin API key", 401);
+  }
+  if (result === "invalid") {
     return errorResponse(res, "Unauthorized: invalid admin API key", 401);
   }
-
   next();
 }
