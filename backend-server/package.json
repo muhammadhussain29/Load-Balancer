@@ -1,16 +1,51 @@
 {
   "name": "backend-server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Upstream application service behind the Nexus load balancer",
   "type": "module",
-  "main": "src/server.js",
+  "main": "dist/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "start:1": "node src/server.js --port=8001 --id=server-1",
-    "start:2": "node src/server.js --port=8002 --id=server-2",
-    "start:3": "node src/server.js --port=8003 --id=server-3"
+    "start": "node dist/server.js",
+    "start:1": "node dist/server.js --port=8001 --id=server-1",
+    "start:2": "node dist/server.js --port=8002 --id=server-2",
+    "start:3": "node dist/server.js --port=8003 --id=server-3",
+    "build": "prisma generate && tsc -p tsconfig.json",
+    "dev": "tsx watch src/server.ts",
+    "typecheck": "prisma generate && tsc --noEmit",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "tsx src/db/seed.ts",
+    "db:reset": "tsx src/db/seed.ts --reset",
+    "test": "vitest run"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "@types/swagger-ui-express": "^4.1.8",
+    "pino-pretty": "^13.2.0",
+    "prisma": "^7.10.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   }
 }
