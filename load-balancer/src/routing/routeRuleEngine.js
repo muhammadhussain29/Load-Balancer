@@ -113,7 +113,7 @@ export class RouteRuleEngine {
       {
         id: "rule-version-v2",
         name: "Header-Based v2 Routing",
-        priority: 30,
+        priority: 5, // version pinning takes precedence over path routing
         enabled: true,
         type: "header",
         match: {
