@@ -1,5 +1,20 @@
 import { config } from "../config/servers.js";
 import { CircuitBreaker } from "./circuitBreaker.js";
+import { eventBus } from "../services/eventBus.js";
+
+/** Circuit breaker whose transitions are published as cluster events. */
+function createBreaker(serverId) {
+  return new CircuitBreaker({
+    ...config.circuitBreaker,
+    onStateChange: (from, to) =>
+      eventBus.emit(
+        "circuit.state",
+        `Circuit for ${serverId}: ${from} → ${to}`,
+        { server_id: serverId, from, to },
+        to === "OPEN" ? "error" : to === "CLOSED" ? "success" : "warning"
+      )
+  });
+}
 
 /**
  * ServerPool maintains the in-memory state of all configured backend servers.
@@ -25,7 +40,7 @@ class ServerPool {
         failure_status: 500,
         state: "normal"
       },
-      circuitBreaker: new CircuitBreaker(config.circuitBreaker),
+      circuitBreaker: createBreaker(s.id),
       draining: false,
       drainingStartedAt: null,
       pendingRemoval: false,
@@ -129,7 +144,7 @@ class ServerPool {
         failure_status: 500,
         state: "normal"
       },
-      circuitBreaker: new CircuitBreaker(config.circuitBreaker),
+      circuitBreaker: createBreaker(server_id),
       draining: false,
       drainingStartedAt: null,
       pendingRemoval: false,
@@ -140,6 +155,7 @@ class ServerPool {
 
     this.servers.push(newServer);
     console.log(`[ServerPool] Added new server '${server_id}' (${host}:${port}) to pool.`);
+    eventBus.emit("server.added", `Server ${server_id} added (${host}:${port})`, { server_id, host, port: Number(port) }, "success");
     this.notifyListeners();
     return { ...newServer };
   }
@@ -296,6 +312,7 @@ class ServerPool {
 
     this.servers.splice(index, 1);
     console.log(`[ServerPool] Removed server '${serverId}' from pool.`);
+    eventBus.emit("server.removed", `Server ${serverId} removed from pool`, { server_id: serverId }, "warning");
     this.notifyListeners();
     return { ...server };
   }
@@ -320,6 +337,7 @@ class ServerPool {
     );
     if (!prevDraining) {
       this.notifyListeners();
+      eventBus.emit("server.draining", `Server ${serverId} is draining`, { server_id: serverId }, "warning");
     }
     return { ...server };
   }
@@ -344,6 +362,7 @@ class ServerPool {
     );
     if (prevDraining) {
       this.notifyListeners();
+      eventBus.emit("server.undrained", `Server ${serverId} returned to rotation`, { server_id: serverId }, "success");
     }
     return { ...server };
   }
@@ -417,6 +436,12 @@ class ServerPool {
         `[ServerPool] Server '${serverId}' health changed: ${previousHealth ? "HEALTHY" : "UNHEALTHY"} -> ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`
       );
       this.notifyListeners();
+      eventBus.emit(
+        "server.health",
+        `Server ${serverId} is now ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`,
+        { server_id: serverId, healthy: isHealthy },
+        isHealthy ? "success" : "error"
+      );
     }
 
     return { ...server };
@@ -435,6 +460,7 @@ class ServerPool {
     console.log(`[ServerPool] Server '${serverId}' manually ENABLED.`);
     if (!prevEnabled) {
       this.notifyListeners();
+      eventBus.emit("server.enabled", `Server ${serverId} enabled`, { server_id: serverId }, "success");
     }
     return { ...server };
   }
@@ -452,6 +478,7 @@ class ServerPool {
     console.log(`[ServerPool] Server '${serverId}' manually DISABLED.`);
     if (prevEnabled) {
       this.notifyListeners();
+      eventBus.emit("server.disabled", `Server ${serverId} disabled`, { server_id: serverId }, "warning");
     }
     return { ...server };
   }

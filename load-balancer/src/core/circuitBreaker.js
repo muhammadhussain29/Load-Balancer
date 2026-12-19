@@ -35,6 +35,8 @@ export class CircuitBreaker {
     this.lastFailureTime = null;
     this.lastSuccessTime = null;
     this.totalTrips = 0;
+    /** Optional (from, to) => void callback, used to publish cluster events */
+    this.onStateChange = typeof options.onStateChange === "function" ? options.onStateChange : null;
   }
 
   /**
@@ -161,6 +163,13 @@ export class CircuitBreaker {
       console.log(
         `[CircuitBreaker] Circuit state transitioned: ${previousState} -> ${newState}`
       );
+      if (this.onStateChange) {
+        try {
+          this.onStateChange(previousState, newState);
+        } catch {
+          /* observers must never break the breaker */
+        }
+      }
     }
   }
 

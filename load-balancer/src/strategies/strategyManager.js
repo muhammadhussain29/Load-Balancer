@@ -7,6 +7,7 @@ import { WeightedLeastConnectionsStrategy } from "./weightedLeastConnectionsStra
 import { IpHashStrategy } from "./ipHashStrategy.js";
 import { ConsistentHashStrategy } from "./consistentHashStrategy.js";
 import { serverPool } from "../core/serverPool.js";
+import { eventBus } from "../services/eventBus.js";
 
 /**
  * Strategy Manager orchestrates all selectable load balancing algorithms.
@@ -84,6 +85,7 @@ class StrategyManager {
     this.activeStrategy.reset();
 
     console.log(`[LB] Load balancing algorithm switched to: ${strategy.name} (${strategy.id})`);
+    eventBus.emit("algorithm.changed", `Algorithm switched to ${strategy.name}`, { algorithm: strategy.id });
     return strategy.getInfo();
   }
 
