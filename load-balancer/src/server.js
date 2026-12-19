@@ -5,6 +5,8 @@ import { shutdownManager } from "./core/shutdownManager.js";
 import { routeRuleEngine } from "./routing/routeRuleEngine.js";
 import { redisClient } from "./services/redisClient.js";
 import { eventBus } from "./services/eventBus.js";
+import { attachUpgradeHandler } from "./proxy/upgradeHandler.js";
+import { streamRegistry } from "./proxy/streamRegistry.js";
 
 const app = createApp();
 
@@ -50,6 +52,9 @@ const server = app.listen(config.port, () => {
   }
 });
 
+// WebSocket upgrades bypass Express; proxy them explicitly
+attachUpgradeHandler(server);
+
 // Configure sensible native connection timeouts
 server.keepAliveTimeout = config.connection?.keepAliveTimeout || 65000;
 server.headersTimeout = config.connection?.headersTimeout || 66000;
@@ -63,6 +68,10 @@ server.on("connection", (socket) => {
 // Graceful shutdown handling
 function shutdown(signal) {
   console.log(`\n[LoadBalancer] Received ${signal}. Initiating graceful shutdown...`);
+
+  // Long-lived streams (SSE, WebSockets) would otherwise hold shutdown until the deadline
+  const closedStreams = streamRegistry.closeAll();
+  if (closedStreams > 0) console.log(`[Shutdown] Closed ${closedStreams} open stream(s).`);
 
   shutdownManager.initiateShutdown({
     server,
