@@ -71,7 +71,8 @@ class MetricsService {
     error = null,
     retries = 0,
     rateLimited = false,
-    cacheStatus = null
+    cacheStatus = null,
+    streaming = false
   }) {
     this.totalRequests += 1;
     // Rejections by policy are tracked separately and are not counted as failures
@@ -127,7 +128,8 @@ class MetricsService {
       error,
       retries,
       rate_limited: rateLimited,
-      cache_status: cache
+      cache_status: cache,
+      streaming
     };
 
     this.recentRequests.unshift(logItem);

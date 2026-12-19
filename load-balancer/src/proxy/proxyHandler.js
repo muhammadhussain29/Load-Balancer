@@ -1,4 +1,5 @@
 import http from "node:http";
+import { pipeline } from "node:stream";
 import crypto from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { config } from "../config/servers.js";
@@ -10,6 +11,8 @@ import { isProtectedInternalPath } from "../utils/pathSecurity.js";
 import { errorResponse } from "../utils/response.js";
 import { routeRuleEngine } from "../routing/routeRuleEngine.js";
 import { INTERNAL_TRAFFIC_HEADER } from "../utils/internalToken.js";
+import { ReplayableBody } from "./replayableBody.js";
+import { streamRegistry } from "./streamRegistry.js";
 
 // Standard HTTP hop-by-hop headers that should not be forwarded
 const HOP_BY_HOP_HEADERS = new Set([
@@ -45,7 +48,7 @@ export const proxyAgent = new http.Agent({
  * @param {Object} headers
  * @returns {Object}
  */
-function filterHeaders(headers) {
+export function filterHeaders(headers) {
   const result = {};
   const connectionVal = headers["connection"];
   const connectionHopHeaders = new Set();
@@ -72,6 +75,7 @@ function filterHeaders(headers) {
 
 /**
  * Determines whether an error is eligible for a safe retry.
+ * (A body that could not be fully buffered is never retried.)
  *
  * Retry Policy:
  * 1. Never retry if response headers have already been sent to client (headersSent === true).
@@ -88,15 +92,25 @@ function filterHeaders(headers) {
  * @param {boolean} params.headersSent
  * @returns {boolean}
  */
-export function isRetryableError({ err, method, connected, headersSent }) {
+export function isIdempotent(method) {
+  const upperMethod = (method || "GET").toUpperCase();
+  return (
+    config.retry?.idempotentMethods?.includes(upperMethod) ??
+    ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"].includes(upperMethod)
+  );
+}
+
+export function isRetryableError({ err, method, connected, headersSent, bodyReplayable = true }) {
   if (headersSent) {
     return false;
   }
 
-  const upperMethod = (method || "GET").toUpperCase();
-  const idempotent =
-    config.retry?.idempotentMethods?.includes(upperMethod) ??
-    ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"].includes(upperMethod);
+  // A body that outgrew the replay buffer cannot be re-sent intact (B4)
+  if (!bodyReplayable) {
+    return false;
+  }
+
+  const idempotent = isIdempotent(method);
 
   // Connection was never established (upstream never processed any byte)
   if (!connected) {
@@ -108,11 +122,27 @@ export function isRetryableError({ err, method, connected, headersSent }) {
 }
 
 /**
+ * Decides whether an upstream response status should be retried on another backend (B6):
+ * only configured statuses (default 502/503), idempotent methods and replayable bodies.
+ */
+export function isRetryableStatus({ statusCode, method, bodyReplayable }) {
+  return (
+    bodyReplayable &&
+    isIdempotent(method) &&
+    (config.retry?.retryableStatusCodes || [502, 503]).includes(statusCode)
+  );
+}
+
+const isEventStream = (headers) =>
+  String(headers["content-type"] || "").toLowerCase().startsWith("text/event-stream");
+
+/**
  * HTTP Reverse Proxy Handler with:
  * - Graceful Shutdown Guard
  * - Circuit Breaker Feedback
- * - Safe Retries with Alternate Backend Selection
- * - Memory-Bounded Body Buffering for Pre-Dispatch Retries
+ * - Safe Retries with Alternate Backend Selection (connection errors and 502/503)
+ * - Streaming request bodies with a bounded replay buffer and a 413 size cap
+ * - Unbuffered, timeout-free Server-Sent Events
  * - Native HTTP Streaming & Keep-Alive Connection Pooling
  */
 export function handleProxyRequest(req, res) {
@@ -172,22 +202,44 @@ export function handleProxyRequest(req, res) {
   const attemptedServerIds = new Set();
   let attempt = 0;
 
-  // Buffer incoming request body chunks (up to 1MB) to allow safe resend during connection retries
-  const bodyChunks = [];
-  let bodyBytes = 0;
-  let bodyComplete = false;
-  const hasPayload =
-    req.headers["content-length"] !== undefined || req.headers["transfer-encoding"] !== undefined;
+  const maxBodyBytes = config.proxy.maxBodyBytes ?? 10 * 1024 * 1024;
+  const rejectTooLarge = () => {
+    const statusCode = 413;
+    metricsService.recordRequest({
+      requestId,
+      method: req.method,
+      path: targetUrl,
+      serverId: null,
+      port: null,
+      statusCode,
+      responseTimeMs: performance.now() - startTime,
+      success: false,
+      error: "Request body too large",
+      retries: 0
+    });
+    res.setHeader("Connection", "close");
+    return res.status(statusCode).json({
+      success: false,
+      message: `Payload Too Large: request bodies are limited to ${maxBodyBytes} bytes`,
+      data: { max_body_bytes: maxBodyBytes }
+    });
+  };
 
-  req.on("data", (chunk) => {
-    bodyBytes += chunk.length;
-    if (bodyBytes <= 1024 * 1024) {
-      bodyChunks.push(chunk);
+  const declaredLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+    return rejectTooLarge();
+  }
+
+  // Streams the body upstream while retaining up to replayBufferBytes for retries (B4)
+  let currentProxyReq = null;
+  const body = new ReplayableBody(req, {
+    bufferLimit: config.proxy.replayBufferBytes ?? 1024 * 1024,
+    maxBytes: maxBodyBytes,
+    onTooLarge: () => {
+      // Chunked body exceeded the cap mid-stream: abort the upstream attempt
+      currentProxyReq?.destroy(new Error("PAYLOAD_TOO_LARGE"));
+      if (!res.headersSent) rejectTooLarge();
     }
-  });
-
-  req.on("end", () => {
-    bodyComplete = true;
   });
 
   /**
@@ -303,6 +355,7 @@ export function handleProxyRequest(req, res) {
 
     let hasResponded = false;
     let connected = false;
+    let streaming = false;
 
     // Hard deadline timer for this specific attempt
     const attemptTimer = setTimeout(() => {
@@ -319,6 +372,7 @@ export function handleProxyRequest(req, res) {
       clearAttemptTimer();
       decrementActive();
       hasResponded = true;
+      body.detach(proxyReq);
 
       // Circuit Breaker: 5xx upstream responses count as failures (configurable),
       // everything else counts as a healthy response.
@@ -331,6 +385,24 @@ export function handleProxyRequest(req, res) {
         } else {
           backend.circuitBreaker.recordSuccess();
         }
+      }
+
+      // B6: retry configured 5xx statuses on another backend when it is safe to do so
+      const statusCode = backendRes.statusCode;
+      if (
+        !res.headersSent &&
+        isRetryableStatus({ statusCode, method: req.method, bodyReplayable: body.replayable }) &&
+        attempt < maxRetries &&
+        serverPool.getEligibleServers({ excludeServerIds: attemptedServerIds }).length > 0 &&
+        performance.now() - startTime < overallTimeoutMs - 150
+      ) {
+        backendRes.resume(); // discard this response and free the socket
+        attempt++;
+        metricsService.recordRetry();
+        console.warn(
+          `[LB] [${requestId}] ${backend.server_id} answered ${statusCode}. Retrying on alternate backend (attempt ${attempt}/${maxRetries})...`
+        );
+        return dispatchAttempt();
       }
 
       const responseHeaders = filterHeaders(backendRes.headers);
@@ -360,18 +432,24 @@ export function handleProxyRequest(req, res) {
         }
       }
 
-      if (!res.headersSent) {
-        res.writeHead(backendRes.statusCode, responseHeaders);
+      // Server-Sent Events: long-lived, must never be buffered or idle-timed-out
+      streaming = isEventStream(backendRes.headers);
+      if (streaming) {
+        responseHeaders["x-accel-buffering"] = "no";
+        responseHeaders["cache-control"] = responseHeaders["cache-control"] || "no-cache";
+        proxyReq.setTimeout(0);
+        backendRes.socket?.setTimeout(0);
+        req.socket?.setTimeout(0);
+        req.socket?.setNoDelay(true);
       }
 
-      // Stream backend response body to client
-      backendRes.pipe(res);
+      if (!res.headersSent) {
+        res.writeHead(statusCode, responseHeaders);
+        if (streaming) res.flushHeaders();
+      }
 
-      backendRes.on("end", () => {
-        const duration = performance.now() - startTime;
-        const statusCode = backendRes.statusCode;
+      const recordOutcome = (extra = {}) => {
         const success = statusCode >= 200 && statusCode < 400;
-
         metricsService.recordRequest({
           requestId,
           method: req.method,
@@ -379,12 +457,40 @@ export function handleProxyRequest(req, res) {
           serverId: backend.server_id,
           port: backend.port,
           statusCode,
-          responseTimeMs: duration,
+          responseTimeMs: performance.now() - startTime,
           success,
           error: success ? null : `Backend returned status ${statusCode}`,
           retries: attempt,
-          cacheStatus: backendRes.headers["x-cache"] || null
+          cacheStatus: backendRes.headers["x-cache"] || null,
+          ...extra
         });
+      };
+
+      if (streaming) {
+        // Record at time-to-first-byte so hour-long streams don't distort latency stats
+        recordOutcome({ streaming: true });
+        const unregister = streamRegistry.register("sse", backend.server_id, () => {
+          backendRes.destroy();
+          res.destroy();
+        });
+        res.once("close", unregister);
+        console.log(
+          `[LB] [${requestId}] ${req.method} ${targetUrl} -> ${backend.server_id}:${backend.port} [${statusCode}] SSE stream opened`
+        );
+      }
+
+      // Stream the body; if the backend dies mid-response the client connection is
+      // destroyed (instead of hanging), and a client abort tears down the upstream.
+      pipeline(backendRes, res, (err) => {
+        if (err && err.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+          console.warn(`[LB] [${requestId}] Response stream from ${backend.server_id} failed: ${err.message}`);
+        }
+      });
+
+      backendRes.on("end", () => {
+        if (streaming) return;
+        const duration = performance.now() - startTime;
+        recordOutcome();
 
         console.log(
           `[LB] [${requestId}] ${req.method} ${targetUrl} -> ${backend.server_id}:${backend.port} [${statusCode}] (${duration.toFixed(1)}ms, retries: ${attempt})`
@@ -427,6 +533,8 @@ export function handleProxyRequest(req, res) {
     proxyReq.on("error", (err) => {
       clearAttemptTimer();
       decrementActive();
+      body.detach(proxyReq);
+      if (err.message === "PAYLOAD_TOO_LARGE") return; // 413 already sent
 
       if (hasResponded || res.headersSent) return;
 
@@ -440,7 +548,8 @@ export function handleProxyRequest(req, res) {
         err,
         method: req.method,
         connected,
-        headersSent: res.headersSent
+        headersSent: res.headersSent,
+        bodyReplayable: body.replayable
       });
 
       const hasAlternate =
@@ -489,25 +598,9 @@ export function handleProxyRequest(req, res) {
       });
     });
 
-    // Write body to upstream request
-    if (hasPayload) {
-      if (bodyComplete || bodyChunks.length > 0) {
-        // Send buffered body chunks
-        for (const chunk of bodyChunks) {
-          proxyReq.write(chunk);
-        }
-        if (bodyComplete) {
-          proxyReq.end();
-        } else {
-          // If still streaming in from client, pipe the rest
-          req.pipe(proxyReq);
-        }
-      } else {
-        req.pipe(proxyReq);
-      }
-    } else {
-      proxyReq.end();
-    }
+    // Send the (replayed and/or still streaming) request body upstream
+    currentProxyReq = proxyReq;
+    body.pipeTo(proxyReq);
   }
 
   // Kick off initial dispatch attempt
