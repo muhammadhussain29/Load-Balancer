@@ -5,6 +5,7 @@ import { Router, type Request } from "express";
 import multer from "multer";
 import { env } from "../../config/env.js";
 import { badRequest, conflict, notFound, pageMeta, sendOk } from "../../lib/http.js";
+import { cacheResponse, invalidate } from "../../lib/cache.js";
 import { db } from "../../lib/prisma.js";
 import { paginationQuery, uuidParam } from "../../lib/zod.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
@@ -44,7 +45,7 @@ async function listV2(req: Request) {
   };
 }
 
-productsV2Router.get("/", async (req, res) => {
+productsV2Router.get("/", cacheResponse("catalog"), async (req, res) => {
   const { items, page } = await listV2(req);
   res.setHeader("x-api-version", "2");
   sendOk(res, items, page);
@@ -52,7 +53,7 @@ productsV2Router.get("/", async (req, res) => {
 
 // ---------------------------------------------------------------- v1
 
-productsRouter.get("/", async (req, res) => {
+productsRouter.get("/", cacheResponse("catalog"), async (req, res) => {
   if (wantsV2(req)) {
     const { items, page } = await listV2(req);
     res.setHeader("x-api-version", "2");
@@ -75,7 +76,7 @@ productsRouter.get("/", async (req, res) => {
   sendOk(res, products.map(toProductV1), pageMeta(page, limit, total));
 });
 
-productsRouter.get("/:idOrSlug", async (req, res) => {
+productsRouter.get("/:idOrSlug", cacheResponse("catalog"), async (req, res) => {
   const { idOrSlug } = productIdOrSlug.parse(req.params);
   const product = await findProduct(idOrSlug);
   if (!product || !product.isActive) throw notFound("Product");
@@ -101,6 +102,7 @@ productsRouter.post("/", requireRole("ADMIN"), async (req, res) => {
     },
     include: { category: true },
   });
+  await invalidate("catalog");
   sendOk(res, toProductV1(product), undefined, 201);
 });
 
@@ -120,6 +122,7 @@ productsRouter.patch("/:id", requireRole("ADMIN"), async (req, res) => {
     },
     include: { category: true },
   });
+  await invalidate("catalog");
   sendOk(res, toProductV1(product));
 });
 
@@ -127,6 +130,7 @@ productsRouter.patch("/:id", requireRole("ADMIN"), async (req, res) => {
 productsRouter.delete("/:id", requireRole("ADMIN"), async (req, res) => {
   const { id } = uuidParam.parse(req.params);
   await db().product.update({ where: { id }, data: { isActive: false } });
+  await invalidate("catalog");
   res.status(204).end();
 });
 
@@ -162,12 +166,13 @@ productsRouter.post("/:id/image", requireRole("ADMIN"), upload.single("image"), 
     data: { imageUrl: `/uploads/products/${req.file.filename}` },
     include: { category: true },
   });
+  await invalidate("catalog");
   sendOk(res, toProductV1(product));
 });
 
 // ---------------------------------------------------------------- reviews
 
-productsRouter.get("/:id/reviews", async (req, res) => {
+productsRouter.get("/:id/reviews", cacheResponse("catalog"), async (req, res) => {
   const { id } = uuidParam.parse(req.params);
   const { page, limit } = paginationQuery.parse(req.query);
   const [total, reviews] = await Promise.all([
@@ -210,6 +215,7 @@ productsRouter.post("/:id/reviews", requireAuth, async (req, res) => {
     await refreshRating(tx, id);
     return created;
   });
+  await invalidate("catalog");
 
   sendOk(
     res,

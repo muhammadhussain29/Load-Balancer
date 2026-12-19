@@ -30,6 +30,8 @@ const schema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(7),
   UPLOAD_DIR: z.string().default("uploads"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  REDIS_URL: z.string().url().optional(),
+  CACHE_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
 });
 
 const parsed = schema.safeParse({
@@ -39,6 +41,7 @@ const parsed = schema.safeParse({
   RESPONSE_DELAY: cliArg("delay") ?? process.env.RESPONSE_DELAY,
   DATABASE_URL: process.env.DATABASE_URL || undefined,
   JWT_SECRET: process.env.JWT_SECRET || undefined,
+  REDIS_URL: process.env.REDIS_URL || undefined,
 });
 
 if (!parsed.success) {

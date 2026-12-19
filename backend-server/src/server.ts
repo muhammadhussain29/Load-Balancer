@@ -1,6 +1,7 @@
 import { env, usingDefaultJwtSecret } from "./config/env.js";
 import { createApp } from "./app.js";
 import { logger } from "./lib/logger.js";
+import { cacheStatus, disconnectCache, waitForCache } from "./lib/cache.js";
 import { databaseConfigured, disconnectDatabase } from "./lib/prisma.js";
 
 if (usingDefaultJwtSecret) {
@@ -13,9 +14,11 @@ if (usingDefaultJwtSecret) {
 
 const app = createApp();
 
+void waitForCache();
+
 const server = app.listen(env.PORT, () => {
   logger.info(
-    { port: env.PORT, database: databaseConfigured ? "configured" : "not configured" },
+    { port: env.PORT, database: databaseConfigured ? "configured" : "not configured", cache: cacheStatus() },
     `[${env.SERVER_ID}] Backend server listening on http://localhost:${env.PORT}`,
   );
 });
@@ -30,7 +33,7 @@ function shutdown(signal: string) {
   shuttingDown = true;
   logger.info(`[${env.SERVER_ID}] Received ${signal}. Shutting down gracefully...`);
   server.close(async () => {
-    await disconnectDatabase().catch(() => undefined);
+    await Promise.allSettled([disconnectDatabase(), disconnectCache()]);
     logger.info(`[${env.SERVER_ID}] Closed all active connections. Server stopped.`);
     process.exit(0);
   });

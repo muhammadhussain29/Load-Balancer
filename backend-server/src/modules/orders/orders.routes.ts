@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { forbidden, notFound, pageMeta, sendOk } from "../../lib/http.js";
+import { invalidate } from "../../lib/cache.js";
 import { db } from "../../lib/prisma.js";
 import { uuidParam } from "../../lib/zod.js";
 import { isSelfOrAdmin, requireAuth } from "../../middleware/auth.js";
@@ -14,6 +15,7 @@ ordersRouter.use(requireAuth);
 ordersRouter.post("/", async (req, res) => {
   const { items } = createOrderBody.parse(req.body);
   const order = await placeOrder(req.user!.id, items);
+  await invalidate("catalog"); // stock levels changed
   sendOk(res, toOrder(order), undefined, 201);
 });
 
@@ -50,5 +52,6 @@ ordersRouter.patch("/:id/status", async (req, res) => {
   const { id } = uuidParam.parse(req.params);
   const { status } = updateStatusBody.parse(req.body);
   const order = await changeStatus(id, status, req.user!);
+  if (status === "CANCELLED") await invalidate("catalog"); // stock returned
   sendOk(res, toOrder(order));
 });

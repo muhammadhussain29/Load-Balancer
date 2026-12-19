@@ -1,6 +1,7 @@
 import os from "node:os";
 import { Router, type Request, type Response } from "express";
 import { env } from "../../config/env.js";
+import { cacheStats, cacheStatus } from "../../lib/cache.js";
 import { pingDatabase } from "../../lib/prisma.js";
 import { simulation } from "../../middleware/simulation.js";
 
@@ -19,7 +20,7 @@ systemRouter.get("/ready", async (_req, res) => {
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
     server_id: env.SERVER_ID,
-    checks: { database },
+    checks: { database, cache: cacheStatus() },
   });
 });
 
@@ -36,7 +37,8 @@ systemRouter.get("/api/system/info", async (_req, res) => {
       node: process.version,
       uptime_seconds: Math.round((Date.now() - startedAt) / 1000),
       memory_mb: { rss: Math.round(mem.rss / 1048576), heap_used: Math.round(mem.heapUsed / 1048576) },
-      dependencies: { database: await pingDatabase() },
+      dependencies: { database: await pingDatabase(), cache: cacheStatus() },
+      cache: { ...cacheStats, ttl_seconds: env.CACHE_TTL_SECONDS },
       simulation: { delay: simulation.delay, failed: simulation.failed },
     },
   });
