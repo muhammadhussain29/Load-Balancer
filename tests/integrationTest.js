@@ -1616,6 +1616,91 @@ async function runAllTests() {
       `Group:${stableGroup.statusCode}, Rule:${canaryRule.statusCode}, Invalid:${badCanary.statusCode}, Header:${canaryHeaderOk}, CanaryShare:${share?.toFixed(1)}%`
     );
 
+    // Test 20: WebSocket through the load balancer (real backend /ws/ticker)
+    console.log("\n>> Test 20: Verifying WebSocket proxying...");
+    const wsResult = await new Promise((resolve) => {
+      const outcome = { opened: false, welcome: null, ticks: 0, pong: null, error: null };
+      const ws = new WebSocket("ws://localhost:9000/ws/ticker");
+      const timer = setTimeout(() => {
+        ws.close();
+        resolve(outcome);
+      }, 6000);
+      ws.addEventListener("open", () => {
+        outcome.opened = true;
+        ws.send(JSON.stringify({ type: "ping" }));
+      });
+      ws.addEventListener("message", (e) => {
+        const msg = JSON.parse(String(e.data));
+        if (msg.type === "welcome") outcome.welcome = msg;
+        if (msg.type === "pong") outcome.pong = msg;
+        if (msg.type === "tick") outcome.ticks++;
+        if (outcome.welcome && outcome.pong && outcome.ticks >= 2) {
+          clearTimeout(timer);
+          ws.close();
+          resolve(outcome);
+        }
+      });
+      ws.addEventListener("error", (e) => {
+        outcome.error = e.message || "error";
+      });
+    });
+    const wsBlocked = await new Promise((resolve) => {
+      const ws = new WebSocket("ws://localhost:9000/_simulation");
+      ws.addEventListener("open", () => resolve(false));
+      ws.addEventListener("error", () => resolve(true));
+    });
+    await sleep(200);
+    const wsMetrics = (await makeRequest("http://localhost:9000/api/dashboard/requests?search=/ws/ticker&limit=5")).data?.data;
+    const wsLogged = (wsMetrics?.requests || []).some((r) => r.status_code === 101);
+    const wsOk =
+      wsResult.opened &&
+      ["server-1", "server-2", "server-3"].includes(wsResult.welcome?.server_id) &&
+      wsResult.pong?.server_id === wsResult.welcome?.server_id &&
+      wsResult.ticks >= 2 &&
+      wsBlocked &&
+      wsLogged;
+    record(
+      "Test 20: WebSocket Proxying (Upgrade, Bidirectional Frames, Internal-Path Block, 101 Logged)",
+      wsOk,
+      `Opened:${wsResult.opened}, Replica:${wsResult.welcome?.server_id}, Pong:${Boolean(wsResult.pong)}, Ticks:${wsResult.ticks}, Blocked:${wsBlocked}, Logged:${wsLogged}`
+    );
+
+    // Test 21: SSE through the load balancer outlives the 2 s proxy timeout and is unbuffered
+    console.log("\n>> Test 21: Verifying SSE streaming through the load balancer...");
+    const sseResult = await new Promise((resolve) => {
+      const started = Date.now();
+      const out = { status: null, contentType: null, servedBy: null, firstTickMs: null, ticks: 0, openFor: 0 };
+      const req = http.get("http://localhost:9000/api/ticker/stream", (res) => {
+        out.status = res.statusCode;
+        out.contentType = res.headers["content-type"];
+        out.servedBy = res.headers["x-served-by"];
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          const n = (chunk.match(/^event: tick$/gm) || []).length;
+          if (n && out.firstTickMs === null) out.firstTickMs = Date.now() - started;
+          out.ticks += n;
+        });
+      });
+      req.on("error", () => {});
+      setTimeout(() => {
+        out.openFor = Date.now() - started;
+        req.destroy();
+        resolve(out);
+      }, 3500);
+    });
+    const sseOk =
+      sseResult.status === 200 &&
+      String(sseResult.contentType).startsWith("text/event-stream") &&
+      Boolean(sseResult.servedBy) &&
+      sseResult.firstTickMs !== null &&
+      sseResult.firstTickMs < 2000 &&
+      sseResult.ticks >= 3;
+    record(
+      "Test 21: SSE Streaming (Unbuffered, Survives Proxy Timeout, Routed)",
+      sseOk,
+      `Status:${sseResult.status}, Type:${sseResult.contentType}, Replica:${sseResult.servedBy}, FirstTick:${sseResult.firstTickMs}ms, Ticks:${sseResult.ticks} in ${sseResult.openFor}ms`
+    );
+
     console.log("\n=======================================================================");
     const allPassed = results.every((r) => r.passed);
     if (allPassed) {
