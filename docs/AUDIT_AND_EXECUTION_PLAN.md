@@ -321,6 +321,14 @@ Each phase is one reviewable unit: a git commit or branch, ending with a short `
 - A burst returns 429s that are visible in the dashboard.
 - Two LB replicas share the same rate-limit counters and CB events.
 
+**Outcome (done 2026-12-19):** all exit criteria met and verified against the compose stack with the `ha` profile (lb-1 on :9000, lb-2 on :9001). Deliberate deviations:
+- **Cache scope:** public catalogue reads (products, product detail, reviews, categories, v2 listing) are cached. `GET /users/:id` is *not*: per-user, authorised responses are a poor fit for a shared cache. Invalidation is namespace-wide via a version counter, triggered by product/review writes and by orders and cancellations, which change stock.
+- **Rate-limit scope:** per client IP across all proxied routes, not per route. The policy is editable from the dashboard, stored in Redis and propagated over pub/sub. 429s are counted separately, not as failures. The LB's own load tests bypass the limit with a per-process token.
+- **Circuit breakers stay per instance.** Each proxy judges backends from its own traffic, which is the standard design. Sharing breaker *state* would let one replica's network problem eject healthy backends everywhere. Transitions are published as cluster events, so every replica's dashboard sees them.
+- **Server-side sticky mappings** are not built. HMAC cookies already work across replicas because the secret is shared.
+- **Dashboard:** a Traffic Control page (policy editor, limiter stats, cache KPIs, event feed) and overview KPIs. A rate-limit time-series chart is left for the Phase 6 redesign; the per-bucket data (`rate_limited`, `cache_hits`, `cache_misses`) is already in `/metrics`.
+- **Resilience found in testing:** when the Redis container stops, its DNS lookup takes ~4 s to fail. Fast reconnects exhausted libuv's thread pool and stalled the proxy for 7 s. Fixed with non-overlapping exponential backoff and a larger thread pool. During a Redis outage, latency stays flat and responses use `X-Cache: BYPASS` and the in-memory limiter; both services reconnect automatically.
+
 ### Phase 4: More API types, with LB support first (medium)
 **Goal:** the LB handles more than plain request/response; the backend demonstrates each type.
 - **LB:**

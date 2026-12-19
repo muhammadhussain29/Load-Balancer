@@ -1,8 +1,8 @@
 # Nexus — Layer 7 Load Balancer, Shop API & Control Dashboard
 
-A from-scratch **HTTP (Layer 7) load balancer** written in Node.js. It runs in front of a horizontally scaled **TypeScript e-commerce API** (Postgres + Prisma) and comes with a **Next.js dashboard** for watching and controlling traffic live. One command starts the whole system in Docker.
+A from-scratch **HTTP (Layer 7) load balancer** written in Node.js. It runs in front of a horizontally scaled **TypeScript e-commerce API** (Postgres + Prisma, Redis cache) and comes with a **Next.js dashboard** for watching and controlling traffic live. One command starts the whole system in Docker.
 
-> **What this project demonstrates:** reverse proxying, 8 load-balancing algorithms, circuit breakers, safe retries, health checking, draining, rule-based routing and sticky sessions. Behind the proxy is a production-style API with JWT auth, transactional orders, OpenAPI docs, tests and containerised deployment.
+> **What this project demonstrates:** reverse proxying, 8 load-balancing algorithms, circuit breakers, safe retries, health checking, draining, rule-based routing, sticky sessions, distributed rate limiting and multi-replica shared state through Redis. Behind the proxy is a production-style API with JWT auth, transactional orders, OpenAPI docs, tests and containerised deployment.
 
 ---
 
@@ -38,6 +38,8 @@ docker compose up -d --build    # or: npm run docker:up
 | http://localhost:9000/docs | Swagger UI for the Shop API (served through the load balancer) |
 | http://localhost:9000/api/dashboard/overview | Load balancer management API |
 | `localhost:5433` | Postgres (published for local development and tests) |
+| `localhost:6380` | Redis (published for local development and tests) |
+| http://localhost:9001 | Second load-balancer replica (only with `--profile ha`) |
 
 Try it:
 
@@ -51,12 +53,20 @@ curl -si "localhost:9000/api/products?category=electronics&sort=price_desc&limit
 # Header routing: API version pinning → "special" group (server-3), v2 response shape
 curl -si -H "x-version: v2" "localhost:9000/api/products?limit=2"
 
+# Redis response cache: first MISS, then HIT (from any replica)
+curl -si "localhost:9000/api/products?limit=3" | grep -iE "x-cache|x-served-by"
+
+# Rate limiting: RateLimit-* headers on every response, 429 + Retry-After past the limit
+curl -si localhost:9000/api/system/info | grep -i ratelimit
+
 # Log in (seeded accounts) and place an order
 curl -s -H "Content-Type: application/json" \
   -d '{"email":"customer1@nexus.dev","password":"Password123!"}' localhost:9000/api/auth/login
 ```
 
 **Seeded accounts:** `admin@nexus.dev` / `Admin123!` (ADMIN), and `customer1..24@nexus.dev` / `Password123!` (CUSTOMER).
+
+Run two load-balancer replicas sharing rate limits and events: `docker compose --profile ha up -d` (lb-2 on :9001).
 
 Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source change), `npm run docker:smoke` (end-to-end failover check), `npm run docker:down`.
 
@@ -78,30 +88,33 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
                     │  • HMAC sticky sessions        │
                     │  • circuit breakers, retries   │
                     │  • health checks, draining     │
-                    │  • metrics + load-test engine  │
-                    └───┬───────────┬───────────┬───┘
+                    │  • rate limiting (token bucket)│◄──┐
+                    │  • metrics + load-test engine  │   │ shared buckets,
+                    └───┬───────────┬───────────┬───┘   │ policy, events
+                        │   (optional lb-2 :9001) ◄─────┤ (pub/sub)
+                        │           │           │       │
                         ▼           ▼           ▼
                    backend-1   backend-2   backend-3      same image,
                    (server-1)  (server-2)  (server-3)     different SERVER_ID
                         │           │           │
-                        └─────┬─────┴─────┬─────┘
-                              ▼           ▼
-                        ┌──────────┐  ┌─────────────┐
-                        │ Postgres │  │ uploads vol │   shared by replicas
-                        └──────────┘  └─────────────┘
+                        └─────┬─────┴─────┬─────┴───────┐
+                              ▼           ▼             ▼
+                        ┌──────────┐  ┌─────────────┐ ┌───────┐
+                        │ Postgres │  │ uploads vol │ │ Redis │  response cache,
+                        └──────────┘  └─────────────┘ └───────┘  rate limits, events
          backend-migrate (one-shot): prisma migrate deploy + seed, then exits
 ```
 
-**Startup order:** postgres (healthy) → backend-migrate (completed) → backends (healthy) → load-balancer (healthy) → frontend. Only ports 3000, 9000 and 5433 are published; the backends are reachable only through the load balancer.
+**Startup order:** postgres + redis (healthy) → backend-migrate (completed) → backends (healthy) → load-balancer (healthy) → frontend. Only ports 3000, 9000, 5433 and 6380 (plus 9001 with `ha`) are published; the backends are reachable only through the load balancer.
 
 ### Request lifecycle
 
 1. A client calls `:9000/api/...`. The load balancer assigns or propagates an `x-request-id`.
-2. Internal paths (`/_*`, including encoded and traversal variants) are rejected with 403.
+2. Internal paths (`/_*`, including encoded and traversal variants) are rejected with 403. The client's **token bucket** is checked (shared in Redis); over-limit requests get 429 with `Retry-After`.
 3. The **rule engine** matches rules in priority order (header → path → host) and picks a **backend group**. A **sticky-session cookie**, if present and valid, pins the request to one server.
 4. The active **strategy** picks a server among the group's *eligible* servers: healthy, enabled, not draining, and with a circuit that allows traffic.
 5. The request is streamed to the backend over a keep-alive pool. Connection failures are **retried** on another server when safe (idempotency rules).
-6. The response streams back with `x-served-by`, `x-target-group`, `x-matched-rule` and, when relevant, `x-retry-count` / `x-session-affinity`. Metrics are recorded.
+6. The response streams back with `x-served-by`, `x-lb-instance`, `x-target-group`, `x-matched-rule`, `RateLimit-*`, the backend's `X-Cache` and, when relevant, `x-retry-count` / `x-session-affinity`. Metrics are recorded.
 
 ---
 
@@ -112,13 +125,14 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 | **Load balancing** | Round robin · smooth weighted round robin · random · weighted random · least connections · weighted least connections · IP hash · consistent hashing (virtual nodes). All switchable at runtime. |
 | **Routing** | Path (exact/prefix), header (exact/prefix/regex) and host rules; priority ordering; backend groups with fallback chains; HMAC-signed sticky sessions with TTL |
 | **Resilience** | Per-backend circuit breakers (5xx-aware); idempotency-aware retries on alternate backends; active health checks; zero-downtime draining; graceful shutdown; keep-alive pooling |
+| **Shared state (Redis)** | Distributed token-bucket rate limiting (atomic Lua, Redis clock) with in-memory fallback; cluster-wide policy; cluster event feed over pub/sub; optional second LB replica |
 | **Operations** | Live metrics and per-server distribution; request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
 | **Security** | SSRF-validated server registration; internal-path sandboxing; timing-safe admin API key; security headers; admin secrets kept server-side via the BFF |
 | **Shop API** | JWT auth with rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
-| **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling) |
-| **Dashboard** | Overview KPIs, server fleet control, routing rule editor, algorithm switcher, load-testing console, analytics charts, request log |
+| **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling), Redis cache-aside with O(1) invalidation |
+| **Dashboard** | Overview KPIs, server fleet control, routing rule editor, traffic control (rate limits, cache, cluster events), algorithm switcher, load-testing console, analytics charts, request log |
 | **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
-| **Quality** | 43 load-balancer unit tests, 17 end-to-end integration tests, 38 API tests, ESLint/TypeScript clean |
+| **Quality** | 50 load-balancer unit tests, 18 end-to-end integration tests, 45 API tests, ESLint/TypeScript clean |
 
 ---
 
@@ -164,6 +178,16 @@ Seeded defaults (editable at runtime):
 - **Draining:** a draining server takes no new requests while in-flight ones finish. `drainFirst` removal deletes the server once it is idle.
 - **Graceful shutdown:** on SIGTERM, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
 
+### Rate limiting & shared state (`load-balancer/src/services`)
+
+- **Token bucket per client IP.** Defaults: burst 200, refill 100 req/s. It runs as one atomic Lua script on the Redis server clock, so every replica draws from the same bucket. If Redis is not configured or unreachable, each instance falls back to bounded in-memory buckets.
+- **Headers:** every proxied response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Rejections return 429 with `Retry-After` and are counted separately from failures.
+- **Load-test bypass:** the LB's own load tests skip the limit using a random per-process token, which is stripped before proxying.
+- **Cluster-wide policy:** `PUT /rate-limit` saves the policy in Redis and broadcasts it, so running replicas apply it at once and new replicas load it at startup.
+- **Event feed:** health flips, circuit-breaker transitions, server lifecycle, algorithm switches and every successful admin mutation are published on `nexus:lb:events`. Each replica keeps the last 200 events from the whole cluster.
+- **Circuit breakers stay per instance** on purpose: each proxy judges backends from its own traffic. Their transitions are still shared as events.
+- **Redis outages:** the Redis client fails fast (150 ms command timeout) and reconnects with non-overlapping exponential backoff, so an outage never adds proxy latency.
+
 ### Management API (`/api/dashboard`)
 
 `GET` endpoints are open. Mutations require `x-api-key: <ADMIN_API_KEY>` (or `Authorization: Bearer`).
@@ -175,6 +199,9 @@ Seeded defaults (editable at runtime):
 | `POST /servers/:id/enable\|disable\|drain\|undrain\|circuit-breaker/reset` | Server state |
 | `GET\|POST /servers/:id/simulation` | Inject latency or failures into a backend |
 | `GET\|PUT /algorithm` | Read or switch the strategy |
+| `GET\|PUT /rate-limit` | Rate-limit policy and limiter stats (PUT applies cluster-wide) |
+| `GET /events?limit&type` | Cluster event feed (type prefix filter, e.g. `server`, `circuit`, `admin`) |
+| `GET /cluster` | Instance id, Redis status, limiter backend |
 | `GET\|POST /routes`, `PUT\|DELETE /routes/:id`, `POST /routes/reorder` | Routing rules |
 | `GET\|POST /backend-groups`, `PUT\|DELETE /backend-groups/:name` | Backend groups |
 | `GET\|POST /load-tests`, `GET /load-tests/active`, `GET /load-tests/:id`, `POST /load-tests/:id/stop` | Load testing |
@@ -183,7 +210,7 @@ Seeded defaults (editable at runtime):
 
 ## 5. Shop API (backend)
 
-TypeScript · Express 5 · Prisma 7 / Postgres · Zod · JWT · pino · Vitest. Full interactive docs are at **`/docs`**; the raw spec is at `/openapi.json`.
+TypeScript · Express 5 · Prisma 7 / Postgres · Redis (ioredis) · Zod · JWT · pino · Vitest. Full interactive docs are at **`/docs`**; the raw spec is at `/openapi.json`.
 
 ### Endpoints
 
@@ -202,6 +229,13 @@ TypeScript · Express 5 · Prisma 7 / Postgres · Zod · JWT · pino · Vitest. 
 ### Design notes
 
 - **Response envelope:** `{ success: true, data, meta? }`. Errors use `{ success: false, error: { code, message, details? } }`, with codes such as `VALIDATION_ERROR`, `INSUFFICIENT_STOCK`, `INVALID_TRANSITION` and `DATABASE_UNAVAILABLE`.
+- **Response cache (Redis, cache-aside):**
+  - Public catalogue reads (product list and detail, reviews, categories, v2 listing) are cached for `CACHE_TTL_SECONDS` (default 60).
+  - Every response says `X-Cache: HIT | MISS | BYPASS`.
+  - Keys normalise query-parameter order and keep v1 and v2 separate.
+  - Product and review writes, orders and cancellations invalidate the whole catalogue in O(1) by bumping a version counter.
+  - The cache is shared by all replicas: a MISS on server-2 is followed by a HIT on server-3.
+  - If Redis is down, responses are `BYPASS` and the API keeps working.
 - **Orders:** placed in one transaction. Each line reserves stock with a *conditional* decrement (`stock >= qty`), so concurrent buyers can never oversell. If any line lacks stock, the whole order rolls back.
 - **Order lifecycle:** `PENDING → PAID → SHIPPED → DELIVERED`; `PENDING|PAID → CANCELLED` restocks. Customers can only cancel their own pending orders.
 - **Auth:** HS256 access tokens (15 min). Refresh tokens are random, stored only as SHA-256 hashes, rotated on every use, and revoked on logout. Login gives the same error for unknown emails and wrong passwords.
@@ -223,6 +257,7 @@ Next.js 16 (App Router) · React 19 · Tailwind CSS 4 · Recharts.
 | Servers | Add, edit or remove backends; enable, disable, drain; reset circuits; simulate latency or failures |
 | Routing | Rule table with priorities, add/edit/delete/reorder, backend groups |
 | Algorithms | Strategy catalogue and live hot-switching |
+| Traffic Control | Redis/instance status, cluster-wide rate-limit policy editor, limiter stats, cache hit rate, live cluster event feed |
 | Load Testing | Configure and run concurrent load tests; live progress; p50/p95/p99; history |
 | Analytics | Throughput and latency time series, distribution, per-server comparison |
 | Requests Log | Paginated, filterable request history with detail view |
@@ -241,7 +276,10 @@ Root `.env` (used by Compose; see `.env.example`):
 | `AFFINITY_SECRET` | HMAC secret for sticky-session cookies. Falls back to `ADMIN_API_KEY`. |
 | `JWT_SECRET` | Required. Signs Shop API access tokens. |
 | `POSTGRES_PASSWORD`, `POSTGRES_PORT` | Database credentials and published host port (default 5433) |
-| `LB_PORT`, `FRONTEND_PORT` | Published host ports (defaults 9000 and 3000) |
+| `REDIS_PORT` | Published Redis host port (default 6380) |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_CAPACITY`, `RATE_LIMIT_REFILL_PER_SEC` | Initial rate-limit policy (`true`, `200`, `100`) |
+| `CACHE_TTL_SECONDS` | Backend response cache TTL (default 60) |
+| `LB_PORT`, `LB2_PORT`, `FRONTEND_PORT` | Published host ports (defaults 9000, 9001 and 3000) |
 
 <details>
 <summary>Load balancer tuning variables</summary>
@@ -257,6 +295,9 @@ Root `.env` (used by Compose; see `.env.example`):
 | `REQUEST_HISTORY_LIMIT` | `100` |
 | `LOAD_TEST_MAX_REQUESTS`, `LOAD_TEST_MAX_CONCURRENCY` | `100000`, `500` |
 | `SHUTDOWN_DEADLINE_MS` | `10000` |
+| `REDIS_URL`, `REDIS_KEY_PREFIX` | unset (per-instance mode), `nexus:lb:` |
+| `LB_INSTANCE_ID` | hostname |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_CAPACITY`, `RATE_LIMIT_REFILL_PER_SEC` | `true`, `200`, `100` |
 
 </details>
 
@@ -269,6 +310,7 @@ Root `.env` (used by Compose; see `.env.example`):
 | `DATABASE_URL` | unset → data endpoints return 503 |
 | `JWT_SECRET` | dev default; **required** in production |
 | `JWT_ACCESS_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` | `900`, `7` |
+| `REDIS_URL`, `CACHE_TTL_SECONDS` | unset → `X-Cache: BYPASS`; `60` |
 | `UPLOAD_DIR`, `LOG_LEVEL`, `RESPONSE_DELAY` | `uploads`, `info`, `0` |
 
 </details>
@@ -279,9 +321,9 @@ Root `.env` (used by Compose; see `.env.example`):
 
 | Suite | Command | Covers |
 |---|---|---|
-| LB unit tests (43) | `npm run test:unit-all` | Strategies, routing and affinity, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine |
-| Integration (17) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions |
-| Shop API (38) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine. Needs Postgres on `localhost:5433` (`docker compose up -d postgres`). |
+| LB unit tests (50) | `npm run test:unit-all` | Strategies, routing and affinity, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped) |
+| Integration (18) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting |
+| Shop API (45) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, response caching and invalidation. Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
 | Frontend | `cd frontend && npx eslint src && npx tsc --noEmit` | Lint and types |
 
@@ -292,11 +334,12 @@ The integration suite uses ports 8001–8003 and 9000. It refuses to start if th
 ## 9. Local development without Docker
 
 ```bash
-docker compose up -d postgres                  # database only
+docker compose up -d postgres redis            # database + cache only
 cd backend-server && npm ci && npm run db:migrate && npm run db:seed
 npm run build && npm run start:1               # repeat with start:2 / start:3 in other terminals
-cd ../load-balancer && npm ci && ADMIN_API_KEY=dev-key npm start          # bash
-#   PowerShell: $env:ADMIN_API_KEY="dev-key"; npm start
+cd ../load-balancer && npm ci && ADMIN_API_KEY=dev-key REDIS_URL=redis://localhost:6380/0 npm start   # bash
+#   PowerShell: $env:ADMIN_API_KEY="dev-key"; $env:REDIS_URL="redis://localhost:6380/0"; npm start
+#   (REDIS_URL is optional; without it rate limits and events are per instance)
 cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in frontend/.env.local
 ```
 
@@ -306,7 +349,7 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 
 ```text
 .
-├── docker-compose.yml          # full stack: postgres, migrate job, 3 backends, LB, dashboard
+├── docker-compose.yml          # full stack: postgres, redis, migrate job, 3 backends, LB (+ lb-2 with --profile ha), dashboard
 ├── .env.example
 ├── load-balancer/              # L7 proxy + management API (Node.js, ESM)
 │   └── src/
@@ -314,7 +357,7 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 │       ├── strategies/         # 8 algorithms + strategy manager
 │       ├── routing/            # rule engine, backend groups, HMAC session affinity
 │       ├── core/               # server pool, circuit breaker, shutdown manager
-│       ├── services/           # health checker, metrics, load-test engine
+│       ├── services/           # health checker, metrics, load-test engine, redis client, rate limiter, event bus
 │       ├── controllers/ routes/ middleware/ utils/   # API, auth, CORS, SSRF, path guard
 │       └── config/servers.js   # all tunables from env
 ├── backend-server/             # Shop API (TypeScript)
@@ -322,7 +365,7 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 │   ├── src/
 │   │   ├── modules/            # auth, users, categories, products (+reviews, v2), orders, system
 │   │   ├── middleware/         # auth guards, simulation, request context, error handler
-│   │   ├── lib/                # prisma, logger, tokens, http helpers, zod
+│   │   ├── lib/                # prisma, redis cache, logger, tokens, http helpers, zod
 │   │   ├── docs/openapi.ts     # OpenAPI 3.1 from Zod schemas
 │   │   └── db/seed.ts
 │   └── tests/                  # Vitest + Supertest
@@ -345,8 +388,8 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 | 0 | Baseline fixes: circuit-breaker probe leak, 5xx-aware breaker, dynamic metrics, live status in the UI, lint, portable tests | ✅ Done |
 | 1 | Docker images, compose stack, health-gated startup, smoke test | ✅ Done |
 | 2 | TypeScript Shop API, Postgres/Prisma, auth, orders, OpenAPI, 38 API tests | ✅ Done |
-| 3 | Redis: response caching (`X-Cache`), rate limiting at the LB, shared state, events | ⏳ Next |
-| 4 | WebSocket/SSE proxying, streaming endpoints, canary weights | Planned |
+| 3 | Redis: response caching (`X-Cache`), distributed rate limiting, cluster events, second LB replica | ✅ Done |
+| 4 | WebSocket/SSE proxying, streaming endpoints, canary weights | ⏳ Next |
 | 5 | Persistent control plane, admin audit log, SSE dashboard feed, health thresholds | Planned |
 | 6 | Dashboard redesign: design system, live topology view, chaos panel | Planned |
 | 7 | Observability: Prometheus, Grafana, structured logs, tracing, k6 benchmarks | Planned |
