@@ -87,7 +87,12 @@ export const config = {
     path: "/health"
   },
   proxy: {
-    timeoutMs: parseInt(process.env.PROXY_TIMEOUT_MS || "10000", 10)
+    timeoutMs: parseInt(process.env.PROXY_TIMEOUT_MS || "10000", 10),
+    // Requests with larger bodies are rejected with 413 (must exceed the backend's upload limit)
+    maxBodyBytes: parseInt(process.env.PROXY_MAX_BODY_BYTES || String(10 * 1024 * 1024), 10),
+    // Bodies up to this size are kept in memory so a failed attempt can be replayed on
+    // another backend; larger bodies stream straight through and are never retried.
+    replayBufferBytes: parseInt(process.env.PROXY_REPLAY_BUFFER_BYTES || String(1024 * 1024), 10)
   },
   metrics: {
     requestHistoryLimit: parseInt(process.env.REQUEST_HISTORY_LIMIT || "100", 10)
@@ -108,7 +113,11 @@ export const config = {
   },
   retry: {
     maxRetries: parseInt(process.env.PROXY_MAX_RETRIES || "2", 10),
-    retryableStatusCodes: [502, 503],
+    // Upstream statuses retried on another backend (idempotent methods, replayable body only)
+    retryableStatusCodes: (process.env.PROXY_RETRYABLE_STATUS_CODES || "502,503")
+      .split(",")
+      .map((c) => parseInt(c.trim(), 10))
+      .filter((c) => Number.isInteger(c) && c >= 500 && c <= 599),
     idempotentMethods: ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]
   },
   shutdown: {
