@@ -171,8 +171,14 @@ export const routingController = {
           ? allServers
           : allServers.filter((s) => g.serverIds.includes(s.server_id));
 
+        // Server ids referenced by the group that are not registered in the pool.
+        // A group with only missing members silently falls back, so surface it explicitly.
+        const knownIds = new Set(allServers.map((s) => s.server_id));
+        const missingServerIds = g.serverIds.filter((id) => id !== "*" && !knownIds.has(id));
+
         return {
           ...g,
+          missingServerIds,
           totalServers: matchingServers.length,
           healthyServers: matchingServers.filter((s) => s.healthy).length,
           activeServers: matchingServers.filter(

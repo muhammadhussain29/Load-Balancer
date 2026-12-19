@@ -2,6 +2,7 @@ import { createApp } from "./app.js";
 import { config } from "./config/servers.js";
 import { healthChecker } from "./services/healthChecker.js";
 import { shutdownManager } from "./core/shutdownManager.js";
+import { routeRuleEngine } from "./routing/routeRuleEngine.js";
 
 const app = createApp();
 
@@ -18,6 +19,17 @@ const server = app.listen(config.port, () => {
 
   // Start background health checking
   healthChecker.start();
+
+  // Warn about backend groups whose members are not registered (they would silently fall back)
+  const knownIds = new Set(config.servers.map((s) => s.id));
+  for (const group of routeRuleEngine.getBackendGroups()) {
+    const missing = group.serverIds.filter((id) => id !== "*" && !knownIds.has(id));
+    if (missing.length > 0) {
+      console.warn(
+        `[Routing] Backend group '${group.name}' references unknown server ids: ${missing.join(", ")}`
+      );
+    }
+  }
 });
 
 // Configure sensible native connection timeouts
