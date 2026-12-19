@@ -46,8 +46,12 @@ class RedisClient {
       // A stalled (not just disconnected) Redis must not stall proxied requests:
       // commands time out quickly and callers fall back to in-memory state.
       commandTimeout: name === "cmd" ? 150 : undefined,
-      connectTimeout: 2000,
-      retryStrategy: (times) => Math.min(times * 200, 2000)
+      // Reconnect attempts must never overlap: when the Redis host disappears its DNS
+      // lookup can take seconds, and overlapping lookups exhaust libuv's thread pool,
+      // delaying the backend lookups the proxy depends on. Hence a connect timeout
+      // longer than a failing lookup and exponential backoff capped at 10 s.
+      connectTimeout: 6000,
+      retryStrategy: (times) => Math.min(250 * 2 ** Math.min(times, 6), 10000)
     });
     conn.on("error", (err) => {
       if (this.lastError !== err.message) {

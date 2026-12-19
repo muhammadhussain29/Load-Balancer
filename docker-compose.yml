@@ -112,6 +112,8 @@ services:
     environment: &lb-env
       PORT: "9000"
       LB_INSTANCE_ID: lb-1
+      # Headroom for DNS lookups (backends, Redis) that run on libuv's thread pool
+      UV_THREADPOOL_SIZE: "16"
       REDIS_URL: redis://redis:6379/0
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-200}

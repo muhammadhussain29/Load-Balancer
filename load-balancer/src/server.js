@@ -19,6 +19,9 @@ const server = app.listen(config.port, () => {
   });
   console.log(`====================================================`);
 
+  const announceStart = () =>
+    eventBus.emit("instance.started", `Load balancer ${config.instanceId} started`, { port: config.port }, "success");
+
   // Start background health checking
   healthChecker.start();
 
@@ -27,11 +30,13 @@ const server = app.listen(config.port, () => {
     redisClient
       .connect()
       .then(() => eventBus.start())
-      .catch((err) => console.warn(`[Redis] initial connection failed: ${err.message}`));
+      .catch((err) => console.warn(`[Redis] initial connection failed: ${err.message}`))
+      // Emitted after connecting so other replicas see this instance join
+      .finally(() => announceStart());
   } else {
     console.log("[Redis] REDIS_URL not set — rate limiting and events are per-instance (in memory).");
+    announceStart();
   }
-  eventBus.emit("instance.started", `Load balancer ${config.instanceId} started`, { port: config.port }, "success");
 
   // Warn about backend groups whose members are not registered (they would silently fall back)
   const knownIds = new Set(config.servers.map((s) => s.id));

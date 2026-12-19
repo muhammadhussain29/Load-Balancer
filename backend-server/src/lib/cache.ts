@@ -18,8 +18,9 @@ function redis(): Redis | null {
       enableOfflineQueue: false,
       maxRetriesPerRequest: 1,
       commandTimeout: 250,
-      connectTimeout: 2000,
-      retryStrategy: (times) => Math.min(times * 200, 2000),
+      // No overlapping reconnects (slow DNS failures would pile up in libuv's pool)
+      connectTimeout: 6000,
+      retryStrategy: (times) => Math.min(250 * 2 ** Math.min(times, 6), 10000),
     });
     let lastError = "";
     client.on("error", (err) => {
