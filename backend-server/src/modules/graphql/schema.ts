@@ -1,7 +1,14 @@
 import {
   buildSchema,
+  getNamedType,
+  getNullableType,
   GraphQLError,
+  isInterfaceType,
+  isListType,
+  isObjectType,
   Kind,
+  type GraphQLField,
+  type GraphQLNamedType,
   type ASTVisitor,
   type FieldNode,
   type FragmentDefinitionNode,
@@ -209,6 +216,72 @@ export const rootValue = {
     return u ? user(u) : null;
   },
 };
+
+/**
+ * Rejects queries whose estimated cost exceeds `maxCost`. Depth alone doesn't bound work:
+ * aliases and wide list fan-out (`categories → products(first: 50) → reviews(first: 50)`)
+ * multiply database queries without nesting deeper. Each selected field costs its
+ * multiplier, the product of the list sizes above it: a field's `first` argument (literal,
+ * or the cap of 50 for variables), its schema default, or `defaultListSize` for plain
+ * list fields. `nodes` of a connection inherits the connection's `first`.
+ */
+export function costLimit(maxCost: number, defaultListSize = 20, maxPageSize = 50) {
+  return (context: ValidationContext): ASTVisitor => {
+    const schema = context.getSchema();
+    const fragments = new Map<string, FragmentDefinitionNode>();
+    for (const def of context.getDocument().definitions) {
+      if (def.kind === Kind.FRAGMENT_DEFINITION) fragments.set(def.name.value, def);
+    }
+    const pageSize = (field: FieldNode, def: GraphQLField<unknown, unknown>): number | undefined => {
+      const arg = field.arguments?.find((a) => a.name.value === "first");
+      if (arg) return arg.value.kind === Kind.INT ? Math.min(Number(arg.value.value), maxPageSize) : maxPageSize;
+      const fallback = def.args.find((a) => a.name === "first")?.defaultValue;
+      return typeof fallback === "number" ? fallback : undefined;
+    };
+    const costOf = (
+      set: SelectionSetNode | undefined,
+      parent: GraphQLNamedType | undefined,
+      multiplier: number,
+      seen: Set<string>,
+    ): number => {
+      if (!set || !(isObjectType(parent) || isInterfaceType(parent))) return 0;
+      let total = 0;
+      for (const sel of set.selections) {
+        if (sel.kind === Kind.FIELD) {
+          if (sel.name.value.startsWith("__")) continue;
+          const def = parent.getFields()[sel.name.value];
+          if (!def) continue;
+          const size = pageSize(sel, def);
+          let m = multiplier;
+          if (size !== undefined) m *= Math.max(size, 1);
+          else if (isListType(getNullableType(def.type)) && sel.name.value !== "nodes") m *= defaultListSize;
+          total += m + costOf(sel.selectionSet, getNamedType(def.type), m, seen);
+        } else if (sel.kind === Kind.INLINE_FRAGMENT) {
+          const type = sel.typeCondition ? schema.getType(sel.typeCondition.name.value) : parent;
+          total += costOf(sel.selectionSet, type ?? undefined, multiplier, seen);
+        } else if (sel.kind === Kind.FRAGMENT_SPREAD && !seen.has(sel.name.value)) {
+          const frag = fragments.get(sel.name.value);
+          const type = frag ? schema.getType(frag.typeCondition.name.value) : undefined;
+          total += costOf(frag?.selectionSet, type ?? undefined, multiplier, new Set([...seen, sel.name.value]));
+        }
+      }
+      return total;
+    };
+    return {
+      OperationDefinition(node) {
+        const root = node.operation === "query" ? schema.getQueryType() : undefined;
+        const cost = costOf(node.selectionSet, root ?? undefined, 1, new Set());
+        if (cost > maxCost) {
+          context.reportError(
+            new GraphQLError(`Query cost ${cost} exceeds the maximum of ${maxCost}`, {
+              extensions: { code: "QUERY_TOO_EXPENSIVE", cost, maxCost },
+            }),
+          );
+        }
+      },
+    };
+  };
+}
 
 /** Rejects queries nested deeper than `maxDepth` (protects against expensive nesting). */
 export function depthLimit(maxDepth: number) {

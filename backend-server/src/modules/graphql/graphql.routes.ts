@@ -2,14 +2,14 @@ import { Router } from "express";
 import { specifiedRules } from "graphql";
 import { createHandler } from "graphql-http/lib/use/express";
 import { verifyAccessToken } from "../../lib/tokens.js";
-import { depthLimit, rootValue, schema, type GraphQLContext } from "./schema.js";
+import { costLimit, depthLimit, rootValue, schema, type GraphQLContext } from "./schema.js";
 
 export const graphqlRouter = Router();
 
 const handler = createHandler({
   schema,
   rootValue,
-  validationRules: [...specifiedRules, depthLimit(6)],
+  validationRules: [...specifiedRules, depthLimit(6), costLimit(2000)],
   context: (req) => {
     const value = req.raw.headers.authorization;
     const [scheme, token] = (value ?? "").split(" ");

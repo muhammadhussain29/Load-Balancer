@@ -84,4 +84,20 @@ describe("GraphQL /graphql", () => {
     expect(deep.body.data).toBeUndefined();
     expect(deep.body.errors[0].message).toMatch(/depth 8 exceeds the maximum of 6/);
   });
+
+  it("rejects queries that fan out too widely, even when shallow", async () => {
+    // Depth 4, but 20 categories × 50 products × 50 reviews
+    const wide = await gql("{ categories { products(first: 50) { reviews(first: 50) { rating } } } }");
+    expect(wide.body.data).toBeUndefined();
+    expect(wide.body.errors[0].extensions.code).toBe("QUERY_TOO_EXPENSIVE");
+
+    // Aliases multiply work without adding depth
+    const alias = (i: number) => `a${i}: products(first: 50) { nodes { name reviews(first: 10) { rating } } }`;
+    const aliased = await gql(`{ ${Array.from({ length: 4 }, (_, i) => alias(i)).join(" ")} }`);
+    expect(aliased.body.errors[0].extensions.code).toBe("QUERY_TOO_EXPENSIVE");
+
+    // Ordinary queries stay well under the limit
+    const normal = await gql("{ products(first: 20, sort: RATING) { nodes { name category { name } reviews { rating } } } }");
+    expect(normal.body.errors).toBeUndefined();
+  });
 });
