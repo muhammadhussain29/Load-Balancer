@@ -111,6 +111,26 @@ export class RouteRuleEngine {
         updatedAt: new Date().toISOString()
       },
       {
+        id: "rule-catalog-canary",
+        name: "Categories Canary (10% to special)",
+        priority: 25,
+        enabled: true,
+        type: "path",
+        match: {
+          path: "/api/categories",
+          matchType: "prefix"
+        },
+        targetGroup: "default",
+        affinity: {
+          enabled: false,
+          cookieName: "LB_AFFINITY",
+          ttlSeconds: 3600
+        },
+        canary: { enabled: true, targetGroup: "special", weight: 10 },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      {
         id: "rule-version-v2",
         name: "Header-Based v2 Routing",
         priority: 5, // version pinning takes precedence over path routing
@@ -151,12 +171,27 @@ export class RouteRuleEngine {
       }
     ];
 
+    for (const rule of this.rules) rule.canary = this.normalizeCanary(rule.canary);
     this.sortRules();
   }
 
   /**
    * Sorts rules by ascending priority (lower number = higher precedence).
    */
+  /**
+   * Normalises a rule's canary block. A canary diverts `weight`% of the traffic a rule
+   * matches to another backend group (e.g. a new release), chosen per request.
+   * @returns {{enabled: boolean, targetGroup: string|null, weight: number}}
+   */
+  normalizeCanary(canary) {
+    if (!canary || typeof canary !== "object") return { enabled: false, targetGroup: null, weight: 0 };
+    return {
+      enabled: Boolean(canary.enabled),
+      targetGroup: canary.targetGroup ? String(canary.targetGroup).trim().toLowerCase() : null,
+      weight: Number(canary.weight ?? 0)
+    };
+  }
+
   sortRules() {
     this.rules.sort((a, b) => a.priority - b.priority);
   }
@@ -270,7 +305,9 @@ export class RouteRuleEngine {
     }
 
     // Check if referenced by active routing rules
-    const referencingRules = this.rules.filter((r) => r.targetGroup === normalizedName);
+    const referencingRules = this.rules.filter(
+      (r) => r.targetGroup === normalizedName || r.canary?.targetGroup === normalizedName
+    );
     if (referencingRules.length > 0) {
       const ruleNames = referencingRules.map((r) => `'${r.name}'`).join(", ");
       const err = new Error(
@@ -315,7 +352,7 @@ export class RouteRuleEngine {
       throw new Error("Rule configuration must be an object");
     }
 
-    const { name, priority, type, match, targetGroup, affinity } = ruleData;
+    const { name, priority, type, match, targetGroup, affinity, canary } = ruleData;
 
     if (!name || typeof name !== "string" || !name.trim()) {
       throw new Error("Rule name is required");
@@ -404,6 +441,24 @@ export class RouteRuleEngine {
         const parsedTtl = parseInt(affinity.ttlSeconds, 10);
         if (isNaN(parsedTtl) || parsedTtl < 1 || parsedTtl > 86400 * 30) {
           throw new Error("Affinity ttlSeconds must be between 1 and 2,592,000 (30 days)");
+        }
+      }
+    }
+
+    // Canary validation
+    if (canary !== undefined && canary !== null) {
+      if (typeof canary !== "object") throw new Error("Canary must be an object");
+      const c = this.normalizeCanary(canary);
+      if (!Number.isFinite(c.weight) || c.weight < 0 || c.weight > 100) {
+        throw new Error("Canary weight must be a number between 0 and 100");
+      }
+      if (c.enabled || c.targetGroup) {
+        if (!c.targetGroup) throw new Error("Canary targetGroup is required when canary is enabled");
+        if (!this.backendGroups.has(c.targetGroup)) {
+          throw new Error(`Canary backend group '${c.targetGroup}' does not exist`);
+        }
+        if (c.targetGroup === normalizedGroup) {
+          throw new Error("Canary targetGroup must differ from the rule's targetGroup");
         }
       }
     }
@@ -497,6 +552,7 @@ export class RouteRuleEngine {
         cookieName: ruleData.affinity?.cookieName ? String(ruleData.affinity.cookieName).trim() : "LB_AFFINITY",
         ttlSeconds: parseInt(ruleData.affinity?.ttlSeconds, 10) || 3600
       },
+      canary: this.normalizeCanary(ruleData.canary),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -523,7 +579,9 @@ export class RouteRuleEngine {
       ...current,
       ...updates,
       match: { ...current.match, ...(updates.match || {}) },
-      affinity: { ...current.affinity, ...(updates.affinity || {}) }
+      affinity: { ...current.affinity, ...(updates.affinity || {}) },
+      // Partial updates keep the existing canary unless one is supplied
+      canary: updates.canary === null ? null : { ...(current.canary || {}), ...(updates.canary || {}) }
     };
 
     this.validateRuleData(merged);
@@ -544,6 +602,7 @@ export class RouteRuleEngine {
       cookieName: merged.affinity?.cookieName ? String(merged.affinity.cookieName).trim() : "LB_AFFINITY",
       ttlSeconds: parseInt(merged.affinity?.ttlSeconds, 10) || 3600
     };
+    current.canary = this.normalizeCanary(merged.canary);
     current.updatedAt = new Date().toISOString();
 
     this.sortRules();
@@ -690,18 +749,39 @@ export class RouteRuleEngine {
       }
     }
 
-    const targetGroupName = matchedRule ? matchedRule.targetGroup : "default";
-    const group = this.getBackendGroup(targetGroupName) || this.getBackendGroup("default");
+    let targetGroupName = matchedRule ? matchedRule.targetGroup : "default";
     const affinityConfig = matchedRule?.affinity || { enabled: false };
 
-    // 2. Resolve eligible servers for the target group
-    let eligibleServers = this.getEligibleServersForGroup(group, serverPool, context);
+    // 2. Resolve eligible servers for the target group (with its fallback chain)
+    const resolveGroupServers = (name) => {
+      const group = this.getBackendGroup(name) || this.getBackendGroup("default");
+      let servers = this.getEligibleServersForGroup(group, serverPool, context);
+      if (servers.length === 0 && group?.fallbackGroup) {
+        const fallbackGroup = this.getBackendGroup(group.fallbackGroup);
+        if (fallbackGroup && fallbackGroup.name !== group.name) {
+          servers = this.getEligibleServersForGroup(fallbackGroup, serverPool, context);
+        }
+      }
+      return servers;
+    };
+    const primaryServers = resolveGroupServers(targetGroupName);
+    let eligibleServers = primaryServers;
 
-    // If group has no eligible servers, try fallback group if defined
-    if (eligibleServers.length === 0 && group?.fallbackGroup) {
-      const fallbackGroup = this.getBackendGroup(group.fallbackGroup);
-      if (fallbackGroup && fallbackGroup.name !== group.name) {
-        eligibleServers = this.getEligibleServersForGroup(fallbackGroup, serverPool, context);
+    // 2b. Canary split: divert weight% of matching requests (per request, not per client)
+    let canary;
+    let canaryServers = [];
+    const canaryConfig = matchedRule?.canary;
+    if (canaryConfig?.enabled && canaryConfig.targetGroup && canaryConfig.weight > 0) {
+      const canaryGroup = this.getBackendGroup(canaryConfig.targetGroup);
+      canaryServers = canaryGroup ? this.getEligibleServersForGroup(canaryGroup, serverPool, context) : [];
+      const roll = context.canaryRoll ?? Math.random() * 100;
+      if (roll < canaryConfig.weight && canaryServers.length > 0) {
+        targetGroupName = canaryConfig.targetGroup;
+        eligibleServers = canaryServers;
+        canary = "true";
+      } else {
+        // Not selected, or no healthy canary servers: stay on the stable group
+        canary = "false";
       }
     }
 
@@ -722,10 +802,20 @@ export class RouteRuleEngine {
 
       if (validation.valid && validation.serverId) {
         // Verify that the assigned server is currently eligible (healthy, enabled, in-group, etc.)
-        const assignedServer = sessionAffinityManager.resolveEligibleServer(
+        let assignedServer = sessionAffinityManager.resolveEligibleServer(
           validation.serverId,
           eligibleServers
         );
+        // A sticky client stays on its server even if this request rolled the other
+        // side of a canary split (a valid affinity cookie wins over the canary roll).
+        if (!assignedServer && canary !== undefined) {
+          const otherSide = canary === "true" ? primaryServers : canaryServers;
+          assignedServer = sessionAffinityManager.resolveEligibleServer(validation.serverId, otherSide);
+          if (assignedServer) {
+            canary = canary === "true" ? "false" : "true";
+            targetGroupName = canary === "true" ? canaryConfig.targetGroup : matchedRule.targetGroup;
+          }
+        }
 
         if (assignedServer) {
           selectedBackend = assignedServer;
@@ -783,7 +873,8 @@ export class RouteRuleEngine {
       targetGroup: targetGroupName,
       fromAffinity,
       affinityStatus,
-      cookieToSet
+      cookieToSet,
+      canary
     };
   }
 

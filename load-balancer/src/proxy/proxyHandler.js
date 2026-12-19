@@ -413,6 +413,9 @@ export function handleProxyRequest(req, res) {
       if (routingDecision.matchedRule) {
         responseHeaders["x-matched-rule"] = routingDecision.matchedRule.id;
       }
+      if (routingDecision.canary) {
+        responseHeaders["x-canary"] = routingDecision.canary;
+      }
       if (routingDecision.affinityStatus !== "disabled") {
         responseHeaders["x-session-affinity"] = routingDecision.affinityStatus;
       }
