@@ -30,7 +30,8 @@ export function collectTopics() {
       redis: redisClient.status(),
       shared_state: redisClient.available,
       rate_limit_backend: redisClient.available ? "redis" : "memory",
-      persistence: controlPlane.status()
+      persistence: controlPlane.status(),
+      uptime_seconds: Math.round(process.uptime())
     },
     rate_limit: rateLimiter.getStatus(),
     load_test: loadTestEngine.getActiveTestSnapshot()
