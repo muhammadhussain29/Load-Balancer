@@ -21,6 +21,8 @@ export interface LoadBalancerOverview {
   redis?: RedisStatus;
   rate_limit?: RateLimitPolicy;
   /** Long-lived proxied connections (SSE streams, WebSocket tunnels) */
+  /** Where the load balancer keeps its configuration (Postgres control plane or memory) */
+  persistence?: import("./audit").PersistenceStatus;
   streams?: {
     active: { sse: number; websocket: number };
     total: { sse: number; websocket: number };

@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { dashboardService } from "@/lib/api/dashboardService";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 import type { LoadBalancerOverview } from "@/types/dashboard";
 
 export interface LbStatus {
@@ -20,35 +19,10 @@ export function formatAlgorithm(id?: string | null): string {
 }
 
 /**
- * Lightweight live status of the load balancer for persistent chrome
- * (header, sidebar). Polls the overview endpoint and reports offline on failure.
+ * Live status of the load balancer for persistent chrome (header, sidebar), read from
+ * the shared dashboard stream. Offline while the stream is disconnected.
  */
-export function useLbStatus(intervalMs = 5000): LbStatus {
-  const [status, setStatus] = useState<LbStatus>({
-    online: false,
-    loading: true,
-    overview: null,
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const load = async () => {
-      try {
-        const overview = await dashboardService.getOverview();
-        if (!cancelled) setStatus({ online: true, loading: false, overview });
-      } catch {
-        if (!cancelled) setStatus((prev) => ({ ...prev, online: false, loading: false }));
-      }
-    };
-
-    load();
-    const timer = setInterval(load, intervalMs);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [intervalMs]);
-
-  return status;
+export function useLbStatus(): LbStatus {
+  const { data, connected, loading } = useLiveTopic("overview");
+  return { online: connected && data !== null, loading, overview: data };
 }

@@ -98,12 +98,12 @@ export function DashboardHeader({
           size="sm"
           onClick={onToggleAutoRefresh}
           className="text-xs"
-          title={autoRefresh ? "Pause auto-polling (3s)" : "Resume auto-polling (3s)"}
+          title={autoRefresh ? "Pause live updates" : "Resume live updates"}
         >
           {autoRefresh ? (
             <>
               <Pause className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Auto (3s)</span>
+              <span>Live</span>
             </>
           ) : (
             <>

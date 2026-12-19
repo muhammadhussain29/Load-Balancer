@@ -24,7 +24,8 @@ export interface ClusterInfo {
   redis: RedisStatus;
   shared_state: boolean;
   rate_limit_backend: "redis" | "memory";
-  uptime_seconds: number;
+  persistence?: import("./audit").PersistenceStatus;
+  uptime_seconds?: number;
 }
 
 export type ClusterEventSeverity = "info" | "warning" | "error" | "success";

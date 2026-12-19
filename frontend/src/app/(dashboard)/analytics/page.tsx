@@ -34,7 +34,7 @@ export default function AnalyticsPage() {
     setAutoRefresh,
     refresh,
     sendTestBurst,
-  } = useAnalyticsData(3000);
+  } = useAnalyticsData();
 
   if (loading && !metrics) {
     return (
@@ -103,14 +103,14 @@ export default function AnalyticsPage() {
                 ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
             }`}
-            title={autoRefresh ? "Auto-refresh active (3s)" : "Auto-refresh paused"}
+            title={autoRefresh ? "Live updates from the load balancer (click to pause)" : "Paused (click to resume live updates)"}
           >
             <Radio
               className={`h-3.5 w-3.5 ${
                 autoRefresh ? "animate-pulse text-emerald-500" : "text-zinc-400"
               }`}
             />
-            <span>{autoRefresh ? "Live (3s)" : "Paused"}</span>
+            <span>{autoRefresh ? "Live" : "Paused"}</span>
           </button>
 
           {/* Manual Refresh */}

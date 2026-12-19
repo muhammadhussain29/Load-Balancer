@@ -37,7 +37,7 @@ export default function DashboardPage() {
     setAutoRefresh,
     refresh,
     sendTestRequest,
-  } = useDashboardData(3000);
+  } = useDashboardData();
 
   const openCircuits = servers.filter((s) => s.circuit_breaker?.state === "OPEN");
   const drainingServers = servers.filter((s) => s.draining);

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   Activity,
   Ban,
@@ -18,12 +18,12 @@ import { KpiCard } from "@/components/dashboard/KpiCard";
 import { LiveTickerCard } from "@/components/traffic/LiveTickerCard";
 import { useToast } from "@/components/ui/Toast";
 import { clusterService } from "@/lib/api/clusterService";
-import { dashboardService } from "@/lib/api/dashboardService";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 import { getErrorMessage } from "@/lib/errors";
-import type { ClusterEvent, ClusterInfo, RateLimitStatus } from "@/types/cluster";
-import type { LoadBalancerOverview } from "@/types/dashboard";
+import type { ClusterEvent, ClusterInfo } from "@/types/cluster";
 
-const POLL_MS = 3000;
+const getCluster = () => clusterService.getCluster();
+const getRateLimit = () => clusterService.getRateLimit();
 
 const SEVERITY_BADGE: Record<ClusterEvent["severity"], BadgeVariant> = {
   info: "default",
@@ -48,48 +48,32 @@ function redisBadge(status?: ClusterInfo["redis"]): { text: string; variant: Bad
 
 export default function TrafficControlPage() {
   const { toast } = useToast();
-  const [cluster, setCluster] = useState<ClusterInfo | null>(null);
-  const [rateLimit, setRateLimit] = useState<RateLimitStatus | null>(null);
-  const [overview, setOverview] = useState<LoadBalancerOverview | null>(null);
-  const [events, setEvents] = useState<ClusterEvent[]>([]);
+  // Pushed by the shared dashboard stream (no polling)
+  const clusterTopic = useLiveTopic("cluster", getCluster);
+  const rateLimitTopic = useLiveTopic("rate_limit", getRateLimit);
+  const overviewTopic = useLiveTopic("overview");
+  const eventsTopic = useLiveTopic("events");
+  const cluster = clusterTopic.data;
+  const rateLimit = rateLimitTopic.data;
+  const overview = overviewTopic.data;
   const [eventFilter, setEventFilter] = useState("");
-  const [loading, setLoading] = useState(true);
-
-  // Policy form (initialised from the server once, then edited locally)
-  const [form, setForm] = useState<{ enabled: boolean; capacity: string; refill: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-
+  const events = useMemo(
+    () => (eventsTopic.data ?? []).filter((e) => !eventFilter || e.type.startsWith(eventFilter)).slice(0, 40),
+    [eventsTopic.data, eventFilter]
+  );
+  const loading = clusterTopic.loading || rateLimitTopic.loading;
+  const refreshCluster = clusterTopic.refresh;
+  const refreshRateLimit = rateLimitTopic.refresh;
   const refresh = useCallback(async () => {
-    try {
-      const [c, rl, ov, ev] = await Promise.all([
-        clusterService.getCluster(),
-        clusterService.getRateLimit(),
-        dashboardService.getOverview(),
-        clusterService.getEvents(40, eventFilter || undefined),
-      ]);
-      setCluster(c);
-      setRateLimit(rl);
-      setOverview(ov);
-      setEvents(ev);
-      setForm(
-        (prev) =>
-          prev ?? { enabled: rl.enabled, capacity: String(rl.capacity), refill: String(rl.refillPerSecond) }
-      );
-    } catch {
-      // Keep the last good data; the header shows connectivity status
-    } finally {
-      setLoading(false);
-    }
-  }, [eventFilter]);
+    await Promise.all([refreshCluster(), refreshRateLimit()]);
+  }, [refreshCluster, refreshRateLimit]);
 
-  useEffect(() => {
-    const first = setTimeout(() => void refresh(), 0);
-    const timer = setInterval(() => void refresh(), POLL_MS);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [refresh]);
+  // Policy form: follows the live policy until the user edits it
+  const [draft, setForm] = useState<{ enabled: boolean; capacity: string; refill: string } | null>(null);
+  const form =
+    draft ??
+    (rateLimit ? { enabled: rateLimit.enabled, capacity: String(rateLimit.capacity), refill: String(rateLimit.refillPerSecond) } : null);
+  const [saving, setSaving] = useState(false);
 
   const savePolicy = async () => {
     if (!form) return;
@@ -100,7 +84,7 @@ export default function TrafficControlPage() {
         capacity: Number(form.capacity),
         refillPerSecond: Number(form.refill),
       });
-      setRateLimit(updated);
+      setForm(null);
       toast({
         type: "success",
         title: "Rate limit policy saved",

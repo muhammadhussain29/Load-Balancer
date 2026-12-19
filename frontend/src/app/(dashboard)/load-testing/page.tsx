@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Flame,
   Play,
@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { loadTestService } from "@/lib/api/loadTestService";
 import { LoadTestSnapshot } from "@/types/loadTest";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 
 const PRESET_REQUEST_COUNTS = [10, 100, 1000, 10000, 100000];
 const PRESET_CONCURRENCIES = [1, 5, 10, 25, 50, 100];
@@ -39,14 +40,19 @@ export default function LoadTestingPage() {
   const [requestBody, setRequestBody] = useState<string>("");
 
   // Test State & Polling
-  const [activeSnapshot, setActiveSnapshot] = useState<LoadTestSnapshot | null>(null);
+  const [selectedSnapshot, setActiveSnapshot] = useState<LoadTestSnapshot | null>(null);
+  // Progress of the running test is pushed by the dashboard stream (no polling)
+  const liveTest = useLiveTopic("load_test").data;
+  const activeSnapshot =
+    liveTest && (!selectedSnapshot || liveTest.testId === selectedSnapshot.testId) && (selectedSnapshot || liveTest.status === "running")
+      ? liveTest
+      : selectedSnapshot;
   const [history, setHistory] = useState<LoadTestSnapshot[]>([]);
   const [isStarting, setIsStarting] = useState<boolean>(false);
   const [isStopping, setIsStopping] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmModalOpen, setConfirmModalOpen] = useState<boolean>(false);
 
-  const pollingRef = useRef<NodeJS.Timeout | null>(null);
 
   // Load past history on mount
   const fetchHistory = useCallback(async () => {
@@ -71,32 +77,13 @@ export default function LoadTestingPage() {
     return () => clearTimeout(timer);
   }, [fetchHistory]);
 
-  // Polling loop for active test
+  // Refresh the history once the displayed test finishes
+  const liveStatus = liveTest && activeSnapshot && liveTest.testId === activeSnapshot.testId ? liveTest.status : null;
   useEffect(() => {
-    if (activeSnapshot?.status === "running") {
-      pollingRef.current = setInterval(async () => {
-        try {
-          const updated = await loadTestService.getTest(activeSnapshot.testId);
-          setActiveSnapshot(updated);
-          if (updated.status !== "running") {
-            clearInterval(pollingRef.current!);
-            fetchHistory();
-          }
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : "Failed to poll load test";
-          console.error(msg);
-        }
-      }, 500);
-    } else {
-      if (pollingRef.current) {
-        clearInterval(pollingRef.current);
-      }
-    }
-
-    return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
-    };
-  }, [activeSnapshot?.status, activeSnapshot?.testId, fetchHistory]);
+    if (!liveStatus || liveStatus === "running") return;
+    const timer = setTimeout(() => void fetchHistory(), 0);
+    return () => clearTimeout(timer);
+  }, [liveStatus, fetchHistory]);
 
   // Request count selection
   const handleSelectCount = (count: number) => {

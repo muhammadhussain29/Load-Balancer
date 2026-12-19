@@ -5,12 +5,18 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { Header } from "@/components/layout/Header";
 import { ToastProvider } from "@/components/ui/Toast";
 import { useLbStatus } from "@/hooks/useLbStatus";
+import { LiveStreamProvider } from "@/lib/live/LiveStreamProvider";
 
-export default function DashboardLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  // One live stream for every dashboard page (replaces per-page polling)
+  return (
+    <LiveStreamProvider>
+      <DashboardShell>{children}</DashboardShell>
+    </LiveStreamProvider>
+  );
+}
+
+function DashboardShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const lbStatus = useLbStatus();
 

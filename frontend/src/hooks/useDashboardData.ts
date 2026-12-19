@@ -1,91 +1,45 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useCallback } from "react";
 import { dashboardService } from "@/lib/api/dashboardService";
 import { serversService } from "@/lib/api/serversService";
 import { requestsService } from "@/lib/api/requestsService";
 import { testService, TestResponse } from "@/lib/api/testService";
-import { LoadBalancerOverview } from "@/types/dashboard";
-import { BackendServer } from "@/types/server";
-import { RequestLogItem } from "@/types/request";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 
-export function useDashboardData(autoRefreshInterval: number = 3000) {
-  const [overview, setOverview] = useState<LoadBalancerOverview | null>(null);
-  const [servers, setServers] = useState<BackendServer[]>([]);
-  const [recentRequests, setRecentRequests] = useState<RequestLogItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+const fetchOverview = () => dashboardService.getOverview();
+const fetchServers = () => serversService.getServers();
+const fetchRecent = () => requestsService.getRequests(1, 25);
 
-  // Avoid state updates if unmounted
-  const isMountedRef = useRef(true);
+/** Overview page data, pushed by the dashboard stream (no polling). */
+export function useDashboardData() {
+  const overviewTopic = useLiveTopic("overview", fetchOverview);
+  const serversTopic = useLiveTopic("servers", fetchServers);
+  const requestsTopic = useLiveTopic("requests", fetchRecent);
 
+  const overview = overviewTopic.data;
+  const servers = serversTopic.data ?? [];
+  const recentRequests = (requestsTopic.data?.requests ?? []).slice(0, 6);
+  const loading = overviewTopic.loading || serversTopic.loading;
+  const refreshing = overviewTopic.refreshing || serversTopic.refreshing;
+  const error = overviewTopic.error ?? serversTopic.error;
+  const lastUpdated = overviewTopic.lastUpdated;
+  const autoRefresh = !overviewTopic.paused;
+
+  const setAutoRefresh = (value: boolean) => {
+    overviewTopic.setPaused(!value);
+    serversTopic.setPaused(!value);
+    requestsTopic.setPaused(!value);
+  };
+
+  const refreshOverview = overviewTopic.refresh;
+  const refreshServers = serversTopic.refresh;
+  const refreshRequests = requestsTopic.refresh;
   const performFetch = useCallback(async () => {
-    try {
-      const [overviewData, serversData, requestsData] = await Promise.all([
-        dashboardService.getOverview(),
-        serversService.getServers(),
-        requestsService.getRequests(1, 6),
-      ]);
+    await Promise.all([refreshOverview(), refreshServers(), refreshRequests()]);
+  }, [refreshOverview, refreshServers, refreshRequests]);
 
-      if (isMountedRef.current) {
-        setOverview(overviewData);
-        setServers(serversData);
-        setRecentRequests(requestsData.requests || []);
-        setError(null);
-        setLastUpdated(new Date());
-      }
-    } catch (err: unknown) {
-      if (isMountedRef.current) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to communicate with Load Balancer";
-        setError(msg);
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    }
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    isMountedRef.current = true;
-    let isIgnored = false;
-
-    async function initialLoad() {
-      await performFetch();
-    }
-
-    initialLoad();
-
-    return () => {
-      isIgnored = true;
-      isMountedRef.current = !isIgnored && false;
-    };
-  }, [performFetch]);
-
-  // Periodic polling
-  useEffect(() => {
-    if (!autoRefresh) return;
-
-    const interval = setInterval(() => {
-      performFetch();
-    }, autoRefreshInterval);
-
-    return () => clearInterval(interval);
-  }, [autoRefresh, autoRefreshInterval, performFetch]);
-
-  // Manual refresh trigger
-  const handleManualRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await performFetch();
-  }, [performFetch]);
+  const handleManualRefresh = performFetch;
 
   // Helper to send a test probe request through the load balancer
   const sendTestRequest = useCallback(async (): Promise<TestResponse> => {

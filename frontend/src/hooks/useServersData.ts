@@ -1,78 +1,24 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useCallback, useMemo } from "react";
 import { serversService } from "@/lib/api/serversService";
-import { BackendServer, ServerFormData, ServerSimulationConfig } from "@/types/server";
+import { ServerFormData, ServerSimulationConfig } from "@/types/server";
 import { useToast } from "@/components/ui/Toast";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 
-export function useServersData(autoRefreshInterval: number = 3000) {
-  const [servers, setServers] = useState<BackendServer[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+const getServers = () => serversService.getServers();
+
+/** Server fleet data, pushed by the dashboard stream; actions re-fetch once for instant feedback. */
+export function useServersData() {
+  const topic = useLiveTopic("servers", getServers);
+  const servers = useMemo(() => topic.data ?? [], [topic.data]);
+  const { loading, refreshing, error, lastUpdated } = topic;
+  const autoRefresh = !topic.paused;
+  const setAutoRefresh = (value: boolean) => topic.setPaused(!value);
+  const fetchServers = topic.refresh;
+  const handleManualRefresh = fetchServers;
 
   const { toast } = useToast();
-  const isMountedRef = useRef(true);
-
-  const fetchServers = useCallback(async () => {
-    try {
-      const data = await serversService.getServers();
-      if (isMountedRef.current) {
-        setServers(data);
-        setError(null);
-        setLastUpdated(new Date());
-      }
-    } catch (err: unknown) {
-      if (isMountedRef.current) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to fetch server statuses from Load Balancer";
-        setError(msg);
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    }
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    isMountedRef.current = true;
-    let isIgnored = false;
-
-    async function initialLoad() {
-      await fetchServers();
-    }
-
-    initialLoad();
-
-    return () => {
-      isIgnored = true;
-      isMountedRef.current = !isIgnored && false;
-    };
-  }, [fetchServers]);
-
-  // Periodic polling
-  useEffect(() => {
-    if (!autoRefresh) return;
-
-    const interval = setInterval(() => {
-      fetchServers();
-    }, autoRefreshInterval);
-
-    return () => clearInterval(interval);
-  }, [autoRefresh, autoRefreshInterval, fetchServers]);
-
-  // Manual refresh
-  const handleManualRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await fetchServers();
-  }, [fetchServers]);
 
   // Enable server action
   const handleEnableServer = useCallback(

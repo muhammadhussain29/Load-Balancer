@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { requestsService } from "@/lib/api/requestsService";
 import { PaginatedRequests, RequestFilters, RequestLogItem } from "@/types/request";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 
 export function useRequestHistory() {
   const [page, setPage] = useState<number>(1);
@@ -59,33 +60,43 @@ export function useRequestHistory() {
     [page, limit, method, status, serverId, search]
   );
 
-  // Initial load and filter change trigger
+  // Page 1 without filters is served straight from the dashboard stream (newest 25)
+  const live = useLiveTopic("requests");
+  const liveMode = page === 1 && !isFiltered && limit <= 25 && autoRefresh;
+  const newestLiveId = live.data?.requests[0]?.request_id ?? null;
+  // Other pages/filters are fetched when they change, and again when new traffic is
+  // pushed (no timer polling)
+  const refetchKey = !liveMode && autoRefresh ? newestLiveId : null;
+
   useEffect(() => {
+    if (liveMode) return;
     isMountedRef.current = true;
     let isIgnored = false;
 
-    async function initialLoad() {
+    async function load() {
       await fetchRequests();
     }
 
-    initialLoad();
+    load();
 
     return () => {
       isIgnored = true;
       isMountedRef.current = !isIgnored && false;
     };
-  }, [fetchRequests]);
+  }, [fetchRequests, liveMode, refetchKey]);
 
-  // Optional auto-refresh interval (every 3 seconds)
-  useEffect(() => {
-    if (!autoRefresh) return;
-
-    const interval = setInterval(() => {
-      fetchRequests();
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchRequests]);
+  const view: PaginatedRequests | null =
+    liveMode && live.data
+      ? {
+          ...live.data,
+          requests: live.data.requests.slice(0, limit),
+          page: 1,
+          limit,
+          total_pages: Math.max(1, Math.ceil(live.data.total / limit)),
+          has_next: live.data.total > limit,
+          has_prev: false,
+        }
+      : data;
 
   // Filter modifiers that reset to page 1
   const handleSearchChange = (q: string) => {
@@ -122,14 +133,14 @@ export function useRequestHistory() {
   };
 
   return {
-    requests: data?.requests || [],
+    requests: view?.requests || [],
     page,
     limit,
-    totalPages: data?.total_pages || 1,
-    total: data?.total || 0,
-    hasNext: data?.has_next || false,
-    hasPrev: data?.has_prev || false,
-    loading,
+    totalPages: view?.total_pages || 1,
+    total: view?.total || 0,
+    hasNext: view?.has_next || false,
+    hasPrev: view?.has_prev || false,
+    loading: liveMode ? !view : loading,
     refreshing,
     error,
     autoRefresh,

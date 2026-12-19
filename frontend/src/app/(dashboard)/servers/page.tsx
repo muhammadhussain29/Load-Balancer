@@ -55,7 +55,7 @@ export default function ServersPage() {
     setSimulation,
     restoreServer,
     resetAllSimulations,
-  } = useServersData(3000);
+  } = useServersData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingServer, setEditingServer] = useState<BackendServer | null>(null);
@@ -105,12 +105,12 @@ export default function ServersPage() {
             size="sm"
             onClick={() => setAutoRefresh(!autoRefresh)}
             className="text-xs"
-            title={autoRefresh ? "Pause auto-polling (3s)" : "Resume auto-polling (3s)"}
+            title={autoRefresh ? "Pause live updates" : "Resume live updates"}
           >
             {autoRefresh ? (
               <>
                 <Pause className="h-3.5 w-3.5 text-emerald-500" />
-                <span>Auto (3s)</span>
+                <span>Live</span>
               </>
             ) : (
               <>

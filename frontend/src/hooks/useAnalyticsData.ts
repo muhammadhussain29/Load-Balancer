@@ -1,73 +1,22 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState } from "react";
 import { metricsService } from "@/lib/api/metricsService";
-import { LoadBalancerMetrics } from "@/types/metrics";
 import axiosInstance from "@/lib/axiosInstance";
+import { useLiveTopic } from "@/lib/live/LiveStreamProvider";
 
-export function useAnalyticsData(autoRefreshInterval: number = 3000) {
-  const [metrics, setMetrics] = useState<LoadBalancerMetrics | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+const getMetrics = () => metricsService.getMetrics();
+
+/** Analytics data, pushed by the dashboard stream (no polling). */
+export function useAnalyticsData() {
+  const topic = useLiveTopic("metrics", getMetrics);
+  const metrics = topic.data;
+  const { loading, refreshing, error, lastUpdated } = topic;
+  const autoRefresh = !topic.paused;
+  const setAutoRefresh = (value: boolean) => topic.setPaused(!value);
+  const performFetch = topic.refresh;
   const [sendingProbes, setSendingProbes] = useState<boolean>(false);
   const [probeNotice, setProbeNotice] = useState<string | null>(null);
-
-  const isMountedRef = useRef<boolean>(true);
-
-  const performFetch = useCallback(async () => {
-    try {
-      const data = await metricsService.getMetrics();
-      if (isMountedRef.current) {
-        setMetrics(data);
-        setError(null);
-        setLastUpdated(new Date());
-      }
-    } catch (err: unknown) {
-      if (isMountedRef.current) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to load metrics from load balancer";
-        setError(msg);
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    }
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    isMountedRef.current = true;
-    let isIgnored = false;
-
-    async function initialLoad() {
-      await performFetch();
-    }
-
-    initialLoad();
-
-    return () => {
-      isIgnored = true;
-      isMountedRef.current = !isIgnored && false;
-    };
-  }, [performFetch]);
-
-  // Periodic polling
-  useEffect(() => {
-    if (!autoRefresh) return;
-
-    const interval = setInterval(() => {
-      performFetch();
-    }, autoRefreshInterval);
-
-    return () => clearInterval(interval);
-  }, [autoRefresh, autoRefreshInterval, performFetch]);
 
   // Helper to dispatch N test requests through the load balancer
   const sendTestBurst = async (count: number = 6) => {
@@ -96,8 +45,7 @@ export function useAnalyticsData(autoRefreshInterval: number = 3000) {
   };
 
   const manualRefresh = () => {
-    setRefreshing(true);
-    performFetch();
+    void performFetch();
   };
 
   return {
