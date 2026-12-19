@@ -1,7 +1,7 @@
 export interface NavItem {
   title: string;
   href: string;
-  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route" | "ShieldCheck";
+  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route" | "ShieldCheck" | "ScrollText";
   description: string;
 }
 
@@ -53,5 +53,11 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     href: "/requests",
     iconName: "History",
     description: "Live incoming request history",
+  },
+  {
+    title: "Activity",
+    href: "/activity",
+    iconName: "ScrollText",
+    description: "Audit log of administrative changes",
   },
 ];

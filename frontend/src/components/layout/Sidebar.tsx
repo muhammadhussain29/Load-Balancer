@@ -13,6 +13,7 @@ import {
   Flame,
   Route,
   ShieldCheck,
+  ScrollText,
 } from "lucide-react";
 import { NAVIGATION_ITEMS, NavItem } from "@/constants/navigation";
 import { formatAlgorithm, type LbStatus } from "@/hooks/useLbStatus";
@@ -27,6 +28,7 @@ const iconMap: Record<NavItem["iconName"], React.ComponentType<{ className?: str
   Flame,
   Route,
   ShieldCheck,
+  ScrollText,
 };
 
 interface SidebarProps {
