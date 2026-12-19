@@ -129,3 +129,17 @@ model Review {
   @@unique([productId, userId])
   @@map("reviews")
 }
+
+/// Inbound webhook deliveries, keyed by the provider's event id (idempotency + audit)
+model WebhookEvent {
+  id          String   @id
+  provider    String
+  type        String
+  payload     Json
+  outcome     String
+  receivedAt  DateTime @default(now()) @map("received_at")
+  processedBy String   @map("processed_by")
+
+  @@index([receivedAt])
+  @@map("webhook_events")
+}
