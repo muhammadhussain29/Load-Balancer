@@ -3,6 +3,8 @@ import { config } from "./config/servers.js";
 import { healthChecker } from "./services/healthChecker.js";
 import { shutdownManager } from "./core/shutdownManager.js";
 import { routeRuleEngine } from "./routing/routeRuleEngine.js";
+import { redisClient } from "./services/redisClient.js";
+import { eventBus } from "./services/eventBus.js";
 
 const app = createApp();
 
@@ -19,6 +21,17 @@ const server = app.listen(config.port, () => {
 
   // Start background health checking
   healthChecker.start();
+
+  // Optional shared state: rate-limit buckets and the cluster event feed
+  if (redisClient.configured) {
+    redisClient
+      .connect()
+      .then(() => eventBus.start())
+      .catch((err) => console.warn(`[Redis] initial connection failed: ${err.message}`));
+  } else {
+    console.log("[Redis] REDIS_URL not set — rate limiting and events are per-instance (in memory).");
+  }
+  eventBus.emit("instance.started", `Load balancer ${config.instanceId} started`, { port: config.port }, "success");
 
   // Warn about backend groups whose members are not registered (they would silently fall back)
   const knownIds = new Set(config.servers.map((s) => s.id));

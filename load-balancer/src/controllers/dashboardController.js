@@ -5,6 +5,9 @@ import { metricsService } from "../services/metricsService.js";
 import { healthChecker } from "../services/healthChecker.js";
 import { validateBackendHost } from "../utils/ssrfValidator.js";
 import { successResponse, errorResponse } from "../utils/response.js";
+import { config } from "../config/servers.js";
+import { redisClient } from "../services/redisClient.js";
+import { rateLimiter } from "../services/rateLimiter.js";
 
 /**
  * Sends simulation payload to backend instance asynchronously.
@@ -60,7 +63,12 @@ class DashboardController {
    */
   getOverview(req, res) {
     try {
-      const data = metricsService.getOverview(serverPool);
+      const data = {
+        ...metricsService.getOverview(serverPool),
+        instance_id: config.instanceId,
+        redis: redisClient.status(),
+        rate_limit: rateLimiter.getSettings()
+      };
       return successResponse(res, data, "Overview fetched successfully", 200);
     } catch (err) {
       return errorResponse(res, `Failed to fetch overview: ${err.message}`, 500);

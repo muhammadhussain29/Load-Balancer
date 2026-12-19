@@ -3,8 +3,13 @@ import { dashboardController } from "../controllers/dashboardController.js";
 import { loadTestController } from "../controllers/loadTestController.js";
 import { routingController } from "../controllers/routingController.js";
 import { requireAdminAuth } from "../middleware/auth.js";
+import { auditTrail } from "../middleware/auditTrail.js";
+import { clusterController } from "../controllers/clusterController.js";
 
 const router = Router();
+
+// Publish successful administrative changes to the cluster event feed
+router.use(auditTrail);
 
 // Read-only Telemetry and Reporting
 router.get("/overview", (req, res) => dashboardController.getOverview(req, res));
@@ -18,6 +23,9 @@ router.get("/load-tests/:testId", (req, res) => loadTestController.getTest(req, 
 router.get("/routes", (req, res) => routingController.getRules(req, res));
 router.get("/routes/:id", (req, res) => routingController.getRuleById(req, res));
 router.get("/backend-groups", (req, res) => routingController.getBackendGroups(req, res));
+router.get("/events", (req, res) => clusterController.getEvents(req, res));
+router.get("/rate-limit", (req, res) => clusterController.getRateLimit(req, res));
+router.get("/cluster", (req, res) => clusterController.getCluster(req, res));
 router.get("/servers/:serverId/simulation", (req, res) =>
   dashboardController.getServerSimulation(req, res)
 );
@@ -91,6 +99,11 @@ router.put("/backend-groups/:name", requireAdminAuth, (req, res) =>
 );
 router.delete("/backend-groups/:name", requireAdminAuth, (req, res) =>
   routingController.deleteBackendGroup(req, res)
+);
+
+// Shared rate-limit policy (applied to every replica through the event bus)
+router.put("/rate-limit", requireAdminAuth, (req, res) =>
+  clusterController.updateRateLimit(req, res)
 );
 
 export default router;
