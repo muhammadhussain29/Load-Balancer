@@ -15,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge, type BadgeVariant } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { KpiCard } from "@/components/dashboard/KpiCard";
+import { LiveTickerCard } from "@/components/traffic/LiveTickerCard";
 import { useToast } from "@/components/ui/Toast";
 import { clusterService } from "@/lib/api/clusterService";
 import { dashboardService } from "@/lib/api/dashboardService";
@@ -190,6 +191,15 @@ export default function TrafficControlPage() {
           loading={loading}
         />
       </div>
+
+      {/* Live streams: WebSocket demo through the LB + open long-lived connections */}
+      <LiveTickerCard />
+      {overview?.streams && (
+        <p className="-mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+          Open long-lived connections on this load balancer: {overview.streams.active.websocket} WebSocket,{" "}
+          {overview.streams.active.sse} SSE ({overview.streams.total.websocket + overview.streams.total.sse} since start).
+        </p>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-5">
         {/* Rate limit policy */}

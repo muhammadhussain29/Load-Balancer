@@ -19,6 +19,13 @@ export interface RouteAffinityConfig {
   ttlSeconds?: number;
 }
 
+/** Diverts `weight`% of the rule's traffic to another backend group (per request). */
+export interface RouteCanaryConfig {
+  enabled: boolean;
+  targetGroup: string | null;
+  weight: number;
+}
+
 export interface RoutingRule {
   id: string;
   name: string;
@@ -28,6 +35,7 @@ export interface RoutingRule {
   match: RouteMatchCriteria;
   targetGroup: string;
   affinity: RouteAffinityConfig;
+  canary?: RouteCanaryConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -69,4 +77,5 @@ export interface RuleFormData {
   match: RouteMatchCriteria;
   targetGroup: string;
   affinity?: RouteAffinityConfig;
+  canary?: RouteCanaryConfig;
 }

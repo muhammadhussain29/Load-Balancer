@@ -48,6 +48,9 @@ export function AddEditRuleModal({
         affinityEnabled: Boolean(rule.affinity?.enabled),
         cookieName: rule.affinity?.cookieName || "LB_AFFINITY",
         ttlSeconds: rule.affinity?.ttlSeconds || 3600,
+        canaryEnabled: Boolean(rule.canary?.enabled),
+        canaryGroup: rule.canary?.targetGroup || "",
+        canaryWeight: rule.canary?.weight ?? 10,
         enabled: rule.enabled,
       };
     }
@@ -67,6 +70,9 @@ export function AddEditRuleModal({
       affinityEnabled: false,
       cookieName: "LB_AFFINITY",
       ttlSeconds: 3600,
+      canaryEnabled: false,
+      canaryGroup: "",
+      canaryWeight: 10,
       enabled: true,
     };
   });
@@ -83,6 +89,9 @@ export function AddEditRuleModal({
   const [affinityEnabled, setAffinityEnabled] = useState(initial.affinityEnabled);
   const [cookieName, setCookieName] = useState(initial.cookieName);
   const [ttlSeconds, setTtlSeconds] = useState(initial.ttlSeconds);
+  const [canaryEnabled, setCanaryEnabled] = useState(initial.canaryEnabled);
+  const [canaryGroup, setCanaryGroup] = useState(initial.canaryGroup);
+  const [canaryWeight, setCanaryWeight] = useState<number>(initial.canaryWeight);
   const [enabled] = useState(initial.enabled);
 
   const [loading, setLoading] = useState(false);
@@ -144,6 +153,17 @@ export function AddEditRuleModal({
       }
     }
 
+    if (canaryEnabled) {
+      if (!canaryGroup || canaryGroup === targetGroup) {
+        setError("Choose a canary group that differs from the target group");
+        return;
+      }
+      if (!(canaryWeight >= 0 && canaryWeight <= 100)) {
+        setError("Canary weight must be between 0 and 100");
+        return;
+      }
+    }
+
     const payload: RuleFormData = {
       id: rule ? rule.id : undefined,
       name: name.trim(),
@@ -163,6 +183,10 @@ export function AddEditRuleModal({
         cookieName: cookieName.trim() || "LB_AFFINITY",
         ttlSeconds: Number(ttlSeconds) || 3600,
       },
+      // Always sent, so editing a rule never silently drops its canary settings
+      canary: canaryEnabled
+        ? { enabled: true, targetGroup: canaryGroup, weight: canaryWeight }
+        : { enabled: false, targetGroup: canaryGroup || null, weight: canaryWeight },
     };
 
     try {
@@ -447,6 +471,70 @@ export function AddEditRuleModal({
                     value={ttlSeconds}
                     onChange={(e) => setTtlSeconds(parseInt(e.target.value, 10) || 3600)}
                     className="w-full font-mono rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-zinc-900 dark:border-amber-800 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Canary Release Card */}
+          <div className="space-y-3 rounded-lg border border-violet-200/60 bg-violet-50/40 p-3.5 dark:border-violet-900/40 dark:bg-violet-950/20">
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="font-semibold text-xs text-violet-900 dark:text-violet-200 block">
+                  Canary Release
+                </span>
+                <span className="text-[11px] text-violet-700/80 dark:text-violet-300/80">
+                  Sends a percentage of this rule&apos;s requests to another group. Falls back to the target group if
+                  the canary has no healthy servers.
+                </span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={canaryEnabled}
+                  onChange={(e) => {
+                    setCanaryEnabled(e.target.checked);
+                    if (e.target.checked && !canaryGroup) {
+                      setCanaryGroup(groups.find((g) => g.name !== targetGroup)?.name || "");
+                    }
+                  }}
+                  className="sr-only peer"
+                />
+                <div className="w-9 h-5 bg-zinc-200 peer-focus:outline-hidden rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-zinc-600 peer-checked:bg-violet-600"></div>
+              </label>
+            </div>
+
+            {canaryEnabled && (
+              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-violet-200/50 dark:border-violet-900/40">
+                <div className="space-y-1">
+                  <label className="font-medium text-violet-900 dark:text-violet-200">Canary Group</label>
+                  <select
+                    value={canaryGroup}
+                    onChange={(e) => setCanaryGroup(e.target.value)}
+                    className="w-full rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs text-zinc-900 dark:border-violet-800 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
+                    {groups
+                      .filter((g) => g.name !== targetGroup)
+                      .map((g) => (
+                        <option key={g.name} value={g.name}>
+                          {g.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-violet-900 dark:text-violet-200">
+                    Traffic Share: {canaryWeight}%
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={canaryWeight}
+                    onChange={(e) => setCanaryWeight(parseInt(e.target.value, 10))}
+                    className="w-full accent-violet-600"
                   />
                 </div>
               </div>

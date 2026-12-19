@@ -20,4 +20,10 @@ export interface LoadBalancerOverview {
   instance_id?: string;
   redis?: RedisStatus;
   rate_limit?: RateLimitPolicy;
+  /** Long-lived proxied connections (SSE streams, WebSocket tunnels) */
+  streams?: {
+    active: { sse: number; websocket: number };
+    total: { sse: number; websocket: number };
+    by_server: Record<string, { sse: number; websocket: number }>;
+  };
 }

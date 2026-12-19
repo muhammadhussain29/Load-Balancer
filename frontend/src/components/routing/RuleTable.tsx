@@ -236,6 +236,14 @@ export function RuleTable({
                         <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-zinc-800 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded">
                           {rule.targetGroup}
                         </span>
+                        {rule.canary?.enabled && rule.canary.targetGroup && (
+                          <span
+                            className="ml-1.5 inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-violet-700 bg-violet-50 dark:bg-violet-950/40 dark:text-violet-300 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800"
+                            title="Canary release: share of matching requests sent to another group"
+                          >
+                            {rule.canary.weight}% → {rule.canary.targetGroup}
+                          </span>
+                        )}
                       </td>
 
                       {/* Session Affinity */}
