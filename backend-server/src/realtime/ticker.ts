@@ -29,6 +29,8 @@ export interface Tick {
 }
 
 const LEASE_KEY = "nexus:shop:ticker:leader";
+/** Lease owner token: unique per process, even if two processes share a SERVER_ID. */
+const LEASE_OWNER = `${env.SERVER_ID}:${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
 const STATE_KEY = "nexus:shop:ticker:state";
 const FALLBACK_SYMBOLS: Array<[string, string, number]> = [
   ["NX-HEADPHONES", "Studio Headphones", 199.99],
@@ -79,14 +81,14 @@ async function holdLease(ttlMs: number): Promise<boolean> {
   const redis = busRedis();
   if (!redis) return true;
   try {
-    const acquired = await redis.set(LEASE_KEY, env.SERVER_ID, "PX", ttlMs, "NX");
+    const acquired = await redis.set(LEASE_KEY, LEASE_OWNER, "PX", ttlMs, "NX");
     if (acquired === "OK") return true;
     // Renew atomically only if we still own it
     const renewed = await redis.eval(
       "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) else return 0 end",
       1,
       LEASE_KEY,
-      env.SERVER_ID,
+      LEASE_OWNER,
       String(ttlMs),
     );
     return Number(renewed) === 1;

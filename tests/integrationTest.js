@@ -136,7 +136,16 @@ function startBackend(port, serverId, delay = 0) {
     ["backend-server/dist/server.js", `--port=${port}`, `--id=${serverId}`, `--delay=${delay}`],
     {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, PORT: String(port), SERVER_ID: serverId, RESPONSE_DELAY: String(delay) }
+      env: {
+        ...process.env,
+        PORT: String(port),
+        SERVER_ID: serverId,
+        RESPONSE_DELAY: String(delay),
+        // Isolate from a running compose stack (which uses Redis DB 0): own database for
+        // cache, ticker lease and pub/sub, and no worker consuming the stack's job queue
+        REDIS_URL: process.env.IT_REDIS_URL ?? "redis://localhost:6380/3",
+        JOBS_ENABLED: "false"
+      }
     }
   );
 
