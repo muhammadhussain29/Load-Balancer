@@ -563,6 +563,12 @@ test("Canary: validation and update round-trips keep the canary", () => {
   assert.deepStrictEqual(engine.getRuleById("r-canary").canary, { enabled: true, targetGroup: "special", weight: 10 });
   // Groups used as a canary target cannot be deleted
   assert.throws(() => engine.deleteBackendGroup("special"), /referenced/);
+  // A disabled canary keeps its remembered group without validation and doesn't pin it
+  engine.updateRule("r-canary", { canary: { enabled: false } });
+  engine.updateRule("r-canary", { targetGroup: "special" });
+  assert.strictEqual(engine.getRuleById("r-canary").canary.targetGroup, "special");
+  engine.updateRule("r-canary", { targetGroup: "default" });
+  engine.deleteBackendGroup("special");
 });
 
 await Promise.all(testPromises);

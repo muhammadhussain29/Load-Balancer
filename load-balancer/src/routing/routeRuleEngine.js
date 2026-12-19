@@ -313,7 +313,8 @@ export class RouteRuleEngine {
 
     // Check if referenced by active routing rules
     const referencingRules = this.rules.filter(
-      (r) => r.targetGroup === normalizedName || r.canary?.targetGroup === normalizedName
+      (r) =>
+        r.targetGroup === normalizedName || (r.canary?.enabled && r.canary.targetGroup === normalizedName)
     );
     if (referencingRules.length > 0) {
       const ruleNames = referencingRules.map((r) => `'${r.name}'`).join(", ");
@@ -459,7 +460,8 @@ export class RouteRuleEngine {
       if (!Number.isFinite(c.weight) || c.weight < 0 || c.weight > 100) {
         throw new Error("Canary weight must be a number between 0 and 100");
       }
-      if (c.enabled || c.targetGroup) {
+      // A disabled canary may keep a remembered group; only an enabled one must be valid
+      if (c.enabled) {
         if (!c.targetGroup) throw new Error("Canary targetGroup is required when canary is enabled");
         if (!this.backendGroups.has(c.targetGroup)) {
           throw new Error(`Canary backend group '${c.targetGroup}' does not exist`);
