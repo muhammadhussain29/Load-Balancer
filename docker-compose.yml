@@ -1,0 +1,89 @@
+# Nexus Load Balancer — full stack
+#   docker compose up -d --build     → http://localhost:3000 (dashboard), http://localhost:9000 (load balancer)
+name: nexus
+
+x-backend: &backend
+  build: ./backend-server
+  image: nexus/backend-server:local
+  restart: unless-stopped
+  networks: [internal]
+  stop_grace_period: 10s
+  develop:
+    # `docker compose watch` syncs source edits into running containers and restarts them
+    watch:
+      - action: sync+restart
+        path: ./backend-server/src
+        target: /app/src
+      - action: rebuild
+        path: ./backend-server/package.json
+
+services:
+  # Three replicas of the same image. They are declared explicitly (not via `replicas`)
+  # so each one gets a stable SERVER_ID that the routing groups can reference.
+  backend-1:
+    <<: *backend
+    environment:
+      PORT: "8000"
+      SERVER_ID: server-1
+
+  backend-2:
+    <<: *backend
+    environment:
+      PORT: "8000"
+      SERVER_ID: server-2
+
+  backend-3:
+    <<: *backend
+    environment:
+      PORT: "8000"
+      SERVER_ID: server-3
+
+  load-balancer:
+    build: ./load-balancer
+    image: nexus/load-balancer:local
+    restart: unless-stopped
+    networks: [internal]
+    ports:
+      - "${LB_PORT:-9000}:9000"
+    environment:
+      PORT: "9000"
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set (copy .env.example to .env)}
+      AFFINITY_SECRET: ${AFFINITY_SECRET:-}
+      # id:host:port — ids stay server-N so the seeded routing groups resolve
+      BACKEND_SERVERS: server-1:backend-1:8000,server-2:backend-2:8000,server-3:backend-3:8000
+      ALLOWED_BACKEND_HOSTS: backend-1,backend-2,backend-3,localhost,127.0.0.1
+      CORS_ALLOWED_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
+      HEALTH_CHECK_INTERVAL_MS: ${HEALTH_CHECK_INTERVAL_MS:-3000}
+    depends_on:
+      backend-1: { condition: service_healthy }
+      backend-2: { condition: service_healthy }
+      backend-3: { condition: service_healthy }
+    stop_grace_period: 15s
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./load-balancer/src
+          target: /app/src
+        - action: rebuild
+          path: ./load-balancer/package.json
+
+  frontend:
+    build: ./frontend
+    image: nexus/frontend:local
+    restart: unless-stopped
+    networks: [internal]
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      LOAD_BALANCER_URL: http://load-balancer:9000/api
+      ADMIN_API_KEY: ${ADMIN_API_KEY}
+    depends_on:
+      load-balancer: { condition: service_healthy }
+    develop:
+      watch:
+        - action: rebuild
+          path: ./frontend/src
+
+networks:
+  internal:
+    driver: bridge

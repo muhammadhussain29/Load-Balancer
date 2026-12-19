@@ -13,6 +13,11 @@
     "start:backend:1": "cd backend-server && npm run start:1",
     "start:backend:2": "cd backend-server && npm run start:2",
     "start:backend:3": "cd backend-server && npm run start:3",
-    "start:lb": "cd load-balancer && npm start"
+    "start:lb": "cd load-balancer && npm start",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f --tail=100",
+    "docker:watch": "docker compose watch",
+    "docker:smoke": "node scripts/compose-smoke.mjs"
   }
 }
