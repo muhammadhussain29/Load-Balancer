@@ -482,6 +482,89 @@ test("Backend Groups: Creation, update, and protected deletion rules", () => {
   assert.strictEqual(deleted.name, "analytics");
 });
 
+// ---------------------------------------------------------------------------
+// Canary weights (Phase 4)
+// ---------------------------------------------------------------------------
+function canaryFixture(weight = 10) {
+  const engine = new RouteRuleEngine();
+  engine.rules = [];
+  const pool = new ServerPool([
+    { id: "server-1", host: "127.0.0.1", port: 8001 },
+    { id: "server-2", host: "127.0.0.1", port: 8002 },
+    { id: "server-3", host: "127.0.0.1", port: 8003 }
+  ]);
+  engine.updateBackendGroup("default", { serverIds: ["server-1", "server-2"] });
+  engine.createRule({
+    id: "r-canary",
+    name: "Canary",
+    priority: 10,
+    type: "path",
+    match: { path: "/api/catalog", matchType: "prefix" },
+    targetGroup: "default",
+    canary: { enabled: true, targetGroup: "special", weight }
+  });
+  return { engine, pool };
+}
+
+test("Canary: ~10% of 2000 requests go to the canary group", () => {
+  const { engine, pool } = canaryFixture(10);
+  let canaryHits = 0;
+  for (let i = 0; i < 2000; i++) {
+    const d = engine.resolveRoute({ url: "/api/catalog/x", headers: {} }, pool, { clientIp: "10.0.0.1" });
+    if (d.canary === "true") {
+      canaryHits++;
+      assert.strictEqual(d.targetGroup, "special");
+      assert.strictEqual(d.backend.server_id, "server-3");
+    } else {
+      assert.strictEqual(d.canary, "false");
+      assert.notStrictEqual(d.backend.server_id, "server-3");
+    }
+  }
+  const pct = (canaryHits / 2000) * 100;
+  assert.ok(pct > 7 && pct < 13, `canary share ${pct}%`);
+});
+
+test("Canary: weight 0 and disabled canaries never divert; unhealthy canary falls back", () => {
+  const { engine, pool } = canaryFixture(0);
+  for (let i = 0; i < 200; i++) {
+    assert.notStrictEqual(engine.resolveRoute({ url: "/api/catalog" }, pool).backend.server_id, "server-3");
+  }
+  engine.updateRule("r-canary", { canary: { weight: 100 } });
+  assert.strictEqual(engine.resolveRoute({ url: "/api/catalog" }, pool).backend.server_id, "server-3");
+  pool.disableServer("server-3");
+  const d = engine.resolveRoute({ url: "/api/catalog" }, pool, { canaryRoll: 0 });
+  assert.strictEqual(d.canary, "false");
+  assert.strictEqual(d.targetGroup, "default");
+  pool.enableServer("server-3");
+  engine.updateRule("r-canary", { canary: { enabled: false } });
+  assert.strictEqual(engine.resolveRoute({ url: "/api/catalog" }, pool).canary, undefined);
+});
+
+test("Canary: a valid affinity cookie wins over the canary roll", () => {
+  const { engine, pool } = canaryFixture(50);
+  engine.updateRule("r-canary", { affinity: { enabled: true, cookieName: "CANARY_AFF" } });
+  const first = engine.resolveRoute({ url: "/api/catalog", headers: {} }, pool, { canaryRoll: 0 });
+  assert.strictEqual(first.backend.server_id, "server-3");
+  const cookie = `CANARY_AFF=${first.cookieToSet.value}`;
+  // Roll says "stable", but the client is pinned to the canary server
+  const again = engine.resolveRoute({ url: "/api/catalog", headers: { cookie } }, pool, { canaryRoll: 99 });
+  assert.strictEqual(again.backend.server_id, "server-3");
+  assert.strictEqual(again.canary, "true");
+  assert.strictEqual(again.affinityStatus, "hit");
+});
+
+test("Canary: validation and update round-trips keep the canary", () => {
+  const { engine } = canaryFixture(10);
+  assert.throws(() => engine.updateRule("r-canary", { canary: { weight: 150 } }), /between 0 and 100/);
+  assert.throws(() => engine.updateRule("r-canary", { canary: { targetGroup: "default" } }), /must differ/);
+  assert.throws(() => engine.updateRule("r-canary", { canary: { targetGroup: "nope" } }), /does not exist/);
+  // Editing an unrelated field must not wipe the canary
+  engine.updateRule("r-canary", { name: "Renamed" });
+  assert.deepStrictEqual(engine.getRuleById("r-canary").canary, { enabled: true, targetGroup: "special", weight: 10 });
+  // Groups used as a canary target cannot be deleted
+  assert.throws(() => engine.deleteBackendGroup("special"), /referenced/);
+});
+
 await Promise.all(testPromises);
 
 console.log("\n=======================================================");

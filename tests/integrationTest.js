@@ -1550,6 +1550,72 @@ async function runAllTests() {
       `PolicyAuth:${policyAuthOk}, Update:${tightened.statusCode}, Invalid:${invalidPolicy.statusCode}, Allowed:${allowedCount}/10, Headers:${limitedOk}, LoadTestBypass:${ltBypassOk}, Metrics:${metricsOk}`
     );
 
+    // Test 19: Canary weights (90/10 split measured over 1000 requests via the load-test engine)
+    console.log("\n>> Test 19: Verifying canary traffic split...");
+    const adminH = { "x-api-key": ADMIN_API_KEY };
+    const stableGroup = await makeRequest(
+      "http://localhost:9000/api/dashboard/backend-groups",
+      { method: "POST", headers: adminH },
+      { name: "stable", description: "Canary test stable pool", serverIds: ["server-1", "server-2"] }
+    );
+    const canaryRule = await makeRequest(
+      "http://localhost:9000/api/dashboard/routes",
+      { method: "POST", headers: adminH },
+      {
+        id: "rule-test-canary",
+        name: "Echo canary",
+        priority: 2,
+        type: "path",
+        match: { path: "/api/test", matchType: "prefix" },
+        targetGroup: "stable",
+        canary: { enabled: true, targetGroup: "special", weight: 10 }
+      }
+    );
+    const badCanary = await makeRequest(
+      "http://localhost:9000/api/dashboard/routes",
+      { method: "POST", headers: adminH },
+      {
+        name: "Bad canary",
+        priority: 3,
+        type: "path",
+        match: { path: "/x", matchType: "prefix" },
+        targetGroup: "stable",
+        canary: { enabled: true, targetGroup: "special", weight: 120 }
+      }
+    );
+    const probe = await makeRequest("http://localhost:9000/api/test");
+    const canaryHeaderOk = probe.headers["x-canary"] === "true" || probe.headers["x-canary"] === "false";
+
+    let share = null;
+    const ltRes = await makeRequest(
+      "http://localhost:9000/api/dashboard/load-tests",
+      { method: "POST", headers: adminH },
+      { totalRequests: 1000, concurrency: 20, targetPath: "/api/test" }
+    );
+    const canaryTestId = ltRes.data?.data?.testId;
+    for (let i = 0; i < 100 && canaryTestId; i++) {
+      await sleep(200);
+      const snap = (await makeRequest(`http://localhost:9000/api/dashboard/load-tests/${canaryTestId}`)).data?.data;
+      if (snap && snap.status !== "running" && snap.status !== "pending") {
+        const dist = snap.metrics.backendDistribution || {};
+        const total = Object.values(dist).reduce((a, b) => a + (typeof b === "number" ? b : b.count || 0), 0);
+        const s3 = typeof dist["server-3"] === "number" ? dist["server-3"] : dist["server-3"]?.count || 0;
+        share = total ? (s3 / total) * 100 : null;
+        console.log(`   canary share: ${share?.toFixed(1)}% of ${total} (distribution ${JSON.stringify(dist)})`);
+        break;
+      }
+    }
+    const splitOk = share !== null && share >= 7 && share <= 13;
+
+    await makeRequest("http://localhost:9000/api/dashboard/routes/rule-test-canary", { method: "DELETE", headers: adminH });
+    await makeRequest("http://localhost:9000/api/dashboard/backend-groups/stable", { method: "DELETE", headers: adminH });
+
+    record(
+      "Test 19: Canary Weights (90/10 Split over 1000 Requests, Validation, x-canary Header)",
+      stableGroup.statusCode === 201 && canaryRule.statusCode === 201 && badCanary.statusCode === 400 && canaryHeaderOk && splitOk,
+      `Group:${stableGroup.statusCode}, Rule:${canaryRule.statusCode}, Invalid:${badCanary.statusCode}, Header:${canaryHeaderOk}, CanaryShare:${share?.toFixed(1)}%`
+    );
+
     console.log("\n=======================================================================");
     const allPassed = results.every((r) => r.passed);
     if (allPassed) {
