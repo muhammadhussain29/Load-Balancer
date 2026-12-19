@@ -47,16 +47,41 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
   const [state, setState] = useState<LiveState>({ connected: false, interrupted: false, topics: {} });
 
   useEffect(() => {
-    const source = new EventSource("/api/dashboard/stream");
-    source.onopen = () => setState((s) => ({ ...s, connected: true }));
-    source.onerror = () => setState((s) => ({ ...s, connected: false, interrupted: true }));
-    for (const topic of TOPICS) {
-      source.addEventListener(topic, (e) => {
-        const data = JSON.parse((e as MessageEvent<string>).data);
-        setState((s) => ({ ...s, connected: true, topics: { ...s.topics, [topic]: { data, at: Date.now() } } }));
-      });
-    }
-    return () => source.close();
+    let source: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let backoffMs = 2000;
+    let disposed = false;
+
+    const connect = () => {
+      source = new EventSource("/api/dashboard/stream");
+      source.onopen = () => {
+        backoffMs = 2000;
+        setState((s) => ({ ...s, connected: true }));
+      };
+      source.onerror = () => {
+        setState((s) => ({ ...s, connected: false, interrupted: true }));
+        // EventSource retries network errors itself, but gives up for good on an HTTP
+        // error (e.g. the BFF's 502 while the load balancer restarts): reconnect manually
+        if (source?.readyState === EventSource.CLOSED && !disposed) {
+          source.close();
+          retryTimer = setTimeout(connect, backoffMs);
+          backoffMs = Math.min(backoffMs * 2, 10000);
+        }
+      };
+      for (const topic of TOPICS) {
+        source.addEventListener(topic, (e) => {
+          const data = JSON.parse((e as MessageEvent<string>).data);
+          setState((s) => ({ ...s, connected: true, topics: { ...s.topics, [topic]: { data, at: Date.now() } } }));
+        });
+      }
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      clearTimeout(retryTimer);
+      source?.close();
+    };
   }, []);
 
   return <LiveContext.Provider value={state}>{children}</LiveContext.Provider>;
