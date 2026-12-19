@@ -1556,7 +1556,7 @@ async function runAllTests() {
     const stableGroup = await makeRequest(
       "http://localhost:9000/api/dashboard/backend-groups",
       { method: "POST", headers: adminH },
-      { name: "stable", description: "Canary test stable pool", serverIds: ["server-1", "server-2"] }
+      { name: "it-stable", description: "Canary test stable pool", serverIds: ["server-1", "server-2"] }
     );
     const canaryRule = await makeRequest(
       "http://localhost:9000/api/dashboard/routes",
@@ -1567,7 +1567,7 @@ async function runAllTests() {
         priority: 2,
         type: "path",
         match: { path: "/api/test", matchType: "prefix" },
-        targetGroup: "stable",
+        targetGroup: "it-stable",
         canary: { enabled: true, targetGroup: "special", weight: 10 }
       }
     );
@@ -1579,7 +1579,7 @@ async function runAllTests() {
         priority: 3,
         type: "path",
         match: { path: "/x", matchType: "prefix" },
-        targetGroup: "stable",
+        targetGroup: "it-stable",
         canary: { enabled: true, targetGroup: "special", weight: 120 }
       }
     );
@@ -1608,7 +1608,7 @@ async function runAllTests() {
     const splitOk = share !== null && share >= 7 && share <= 13;
 
     await makeRequest("http://localhost:9000/api/dashboard/routes/rule-test-canary", { method: "DELETE", headers: adminH });
-    await makeRequest("http://localhost:9000/api/dashboard/backend-groups/stable", { method: "DELETE", headers: adminH });
+    await makeRequest("http://localhost:9000/api/dashboard/backend-groups/it-stable", { method: "DELETE", headers: adminH });
 
     record(
       "Test 19: Canary Weights (90/10 Split over 1000 Requests, Validation, x-canary Header)",

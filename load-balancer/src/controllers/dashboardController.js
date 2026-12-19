@@ -8,6 +8,7 @@ import { successResponse, errorResponse } from "../utils/response.js";
 import { config } from "../config/servers.js";
 import { redisClient } from "../services/redisClient.js";
 import { rateLimiter } from "../services/rateLimiter.js";
+import { streamRegistry } from "../proxy/streamRegistry.js";
 
 /**
  * Sends simulation payload to backend instance asynchronously.
@@ -67,7 +68,8 @@ class DashboardController {
         ...metricsService.getOverview(serverPool),
         instance_id: config.instanceId,
         redis: redisClient.status(),
-        rate_limit: rateLimiter.getSettings()
+        rate_limit: rateLimiter.getSettings(),
+        streams: streamRegistry.getStats()
       };
       return successResponse(res, data, "Overview fetched successfully", 200);
     } catch (err) {

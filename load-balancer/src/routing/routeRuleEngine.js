@@ -59,6 +59,13 @@ export class RouteRuleEngine {
       fallbackGroup: "default"
     });
 
+    this.backendGroups.set("stable", {
+      name: "stable",
+      description: "Stable release pool (baseline for canary rollouts)",
+      serverIds: ["server-1", "server-2"],
+      fallbackGroup: "default"
+    });
+
     this.backendGroups.set("special", {
       name: "special",
       description: "Specialized service node cluster",
@@ -112,7 +119,7 @@ export class RouteRuleEngine {
       },
       {
         id: "rule-catalog-canary",
-        name: "Categories Canary (10% to special)",
+        name: "Categories Canary (90% stable / 10% special)",
         priority: 25,
         enabled: true,
         type: "path",
@@ -120,7 +127,7 @@ export class RouteRuleEngine {
           path: "/api/categories",
           matchType: "prefix"
         },
-        targetGroup: "default",
+        targetGroup: "stable",
         affinity: {
           enabled: false,
           cookieName: "LB_AFFINITY",
