@@ -118,6 +118,8 @@ services:
       # Headroom for DNS lookups (backends, Redis) that run on libuv's thread pool
       UV_THREADPOOL_SIZE: "16"
       REDIS_URL: redis://redis:6379/0
+      # Control plane (servers, groups, rules, algorithm) + audit log, schema lb_config
+      LB_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@postgres:5432/nexus
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-200}
       RATE_LIMIT_REFILL_PER_SEC: ${RATE_LIMIT_REFILL_PER_SEC:-100}
@@ -129,6 +131,7 @@ services:
       CORS_ALLOWED_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
       HEALTH_CHECK_INTERVAL_MS: ${HEALTH_CHECK_INTERVAL_MS:-3000}
     depends_on:
+      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       backend-1: { condition: service_healthy }
       backend-2: { condition: service_healthy }
