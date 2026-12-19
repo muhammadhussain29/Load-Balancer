@@ -10,6 +10,7 @@ import {
 } from "../modules/products/products.schemas.js";
 import { listUsersQuery, updateMeBody, updateRoleBody } from "../modules/users/users.schemas.js";
 import { paginationQuery, uuidParam, z } from "../lib/zod.js";
+import { salesReportBody } from "../modules/jobs/jobs.routes.js";
 
 const registry = new OpenAPIRegistry();
 
@@ -128,6 +129,60 @@ route("patch", "/api/orders/{id}/status", {
   description: "Admins: any valid transition (PENDING→PAID→SHIPPED→DELIVERED, PENDING|PAID→CANCELLED). Customers: cancel own PENDING orders.",
 });
 
+// Realtime (streaming endpoints; responses are text/event-stream)
+route("get", "/api/ticker/stream", {
+  summary: "Live price ticker (Server-Sent Events)",
+  tag: "Realtime",
+  description:
+    "`text/event-stream` with `welcome` and `tick` events. Same feed as the WebSocket endpoint `ws://<host>/ws/ticker` (client messages: `{type:'ping'}`, `{type:'subscribe', symbols:[...]}`). One replica produces ticks (Redis lease); every replica fans them out.",
+});
+route("post", "/api/orders/stream-ticket", {
+  summary: "Exchange an access token for a single-use EventSource ticket (60 s)",
+  tag: "Realtime",
+  auth: "user",
+  status: 201,
+});
+route("get", "/api/orders/stream", {
+  summary: "Order events (Server-Sent Events)",
+  tag: "Realtime",
+  query: z.object({ ticket: z.string().optional().openapi({ description: "Single-use ticket (alternative to a Bearer token)" }) }),
+  description:
+    "`order.created` and `order.status_changed` events from every replica (Redis pub/sub). Admins receive all orders, customers their own. Authenticate with a Bearer token or `?ticket=`.",
+});
+route("get", "/api/realtime/status", { summary: "Connected realtime clients on this replica, bus mode, ticker leadership", tag: "Realtime" });
+
+// Webhooks
+route("post", "/api/webhooks/payments", {
+  summary: "Payment provider webhook (HMAC-signed, idempotent)",
+  tag: "Webhooks",
+  body: z.object({
+    id: z.string().openapi({ example: "evt_123" }),
+    type: z.string().openapi({ example: "payment.succeeded" }),
+    data: z.object({ orderId: z.string().uuid().optional() }),
+  }),
+  description:
+    "Header `X-Nexus-Signature: t=<unix>,v1=<hex HMAC-SHA256(WEBHOOK_SECRET, \"<t>.<raw body>\")>`; deliveries older than 5 minutes are rejected. `payment.succeeded` → PAID, `payment.failed` → CANCELLED (restock). Redeliveries of the same event id are acknowledged without being applied again. Sign test events with `node scripts/send-webhook.mjs`.",
+});
+
+// Jobs
+route("post", "/api/reports/sales", {
+  summary: "Start an asynchronous sales report (202 Accepted + Location)",
+  tag: "Jobs",
+  auth: "admin",
+  body: salesReportBody,
+  status: 202,
+  description: "Queued on BullMQ (Redis) and processed by any replica's worker. Poll the returned `statusUrl`.",
+});
+route("get", "/api/jobs/{id}", { summary: "Job status, progress and result", tag: "Jobs", auth: "admin", params: uuidParam });
+
+// GraphQL
+route("post", "/graphql", {
+  summary: "GraphQL (read-only catalogue, `me`, `user` with RBAC; max depth 6)",
+  tag: "GraphQL",
+  body: z.object({ query: z.string().openapi({ example: "{ products(first: 3) { nodes { name price category { name } } } }" }), variables: z.record(z.string(), z.unknown()).optional() }),
+  description: "GraphQL over HTTP. `GET /graphql?query=...` is also supported. Send a Bearer token to resolve `me`/`user`.",
+});
+
 let cached: object | null = null;
 
 export function openApiDocument() {
@@ -135,7 +190,7 @@ export function openApiDocument() {
     openapi: "3.1.0",
     info: {
       title: "Nexus Shop API",
-      version: "2.0.0",
+      version: "2.1.0",
       description:
         "E-commerce API served by three replicas behind the Nexus load balancer. Every response carries `x-served-by` so you can watch requests rotate.",
     },

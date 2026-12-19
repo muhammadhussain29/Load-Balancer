@@ -32,6 +32,7 @@ x-backend-env: &backend-env
   LOG_LEVEL: ${BACKEND_LOG_LEVEL:-info}
   REDIS_URL: redis://redis:6379/0
   CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-60}
+  WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set WEBHOOK_SECRET in .env}
 
 services:
   postgres:
@@ -58,8 +59,10 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     networks: [internal]
-    # Cache + rate-limit buckets + pub/sub only: no persistence needed, bounded memory
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    # Cache, rate-limit buckets, pub/sub and BullMQ job queues. BullMQ requires
+    # "noeviction" (evicting queue keys would silently lose jobs); cache entries and
+    # buckets all carry TTLs, and writes that fail when memory is full degrade gracefully.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports:
       # Published for local development and the backend test suite
       - "${REDIS_PORT:-6380}:6379"
