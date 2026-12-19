@@ -371,6 +371,21 @@ Each phase is one reviewable unit: a git commit or branch, ending with a short `
 
 **Exit:** restarting the LB container keeps all configuration; the dashboard updates with no polling requests in the network tab.
 
+**Outcome (done 2026-12-19):** both exit criteria are met against the compose stack (lb-1 + lb-2).
+- **Restart:** a server, group, rule, algorithm switch and load test created on `:9000` survived `docker compose restart` of both load balancers, on both `:9000` and `:9001`.
+- **No polling:** in Chrome, browsing five dashboard pages for about 40 s under live traffic produced exactly one `/api/` request, `/api/dashboard/stream`.
+
+Notes:
+- **Storage:** Postgres via `pg`, not Prisma (the LB is plain JS and needs no generate step). It uses schema `lb_config` in the existing `nexus` database, under the dedicated `LB_DATABASE_URL`, so tools and tests that set `DATABASE_URL` never touch it. Tables share one shape (`id`, `jsonb data`, timestamps). Migrations are versioned and run under an advisory lock.
+- **Write path:** each admin request is diffed by before/after snapshot, instead of adding persistence calls to every controller. This also catches every mutation path. Changed entities and the audit row commit before the response; a failed write reverts memory and returns 503. A drain-first removal that completes later is persisted by a hook.
+- **Not persisted:** health, breakers, in-flight counts, draining and simulations are runtime state. The rate-limit policy stays in Redis (Phase 3).
+- **Replicas:** `config.changed` events name the changed rows, and other replicas reload and apply them as a diff. Verified: a weight change on lb-2 appeared on lb-1 without a restart.
+- **Audit log:** covers *all* admin requests, including rejected (`failed`) and unauthorised (`denied`) ones, with field-level before/after. The actor is `dashboard` for BFF requests and the `x-admin-actor` header otherwise; real identities come with Phase 8 auth. Without a database the log keeps 500 entries in memory.
+- **Dashboard stream:** samples once per second, pushes changed topics only, starts each (re)connection with a full snapshot, and leaves volatile fields such as uptime out of change detection. The request log streams page 1; other pages re-fetch when new traffic is pushed, not on a timer.
+- **B5:** fall 3 / rise 2, with the first probe and admin-triggered probes deciding immediately. Integration tests run with thresholds of 1 to keep their timings.
+- **S6 (separate admin port):** deferred to Phase 8 together with dashboard auth, since it changes the BFF URL, CORS, compose, the tests and the docs at once.
+- **Still open:** proxied SSE streams share the keep-alive agent (Phase 4 note). Metrics and the request log are still per instance and in memory (Phase 7).
+
 ### Phase 6: Frontend redesign (large)
 **Goal:** "not congested, looks like a product".
 - **Design foundation**

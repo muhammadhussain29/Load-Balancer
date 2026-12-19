@@ -82,7 +82,9 @@ node scripts/send-webhook.mjs --order <orderId> --id evt_demo_1
 
 **Seeded accounts:** `admin@nexus.dev` / `Admin123!` (ADMIN), and `customer1..24@nexus.dev` / `Password123!` (CUSTOMER).
 
-Run two load-balancer replicas sharing rate limits and events: `docker compose --profile ha up -d` (lb-2 on :9001).
+Run two load-balancer replicas sharing configuration, rate limits and events: `docker compose --profile ha up -d` (lb-2 on :9001). A change made on either replica appears on the other at once.
+
+Configuration made through the dashboard or the management API (servers, groups, rules, algorithm) is stored in Postgres and **survives restarts**. Every admin request is listed on the dashboard's **Activity** page.
 
 Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source change), `npm run docker:smoke` (end-to-end failover check), `npm run docker:down`.
 
@@ -106,7 +108,9 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
                     │  • health checks, draining     │
                     │  • rate limiting (token bucket)│◄──┐
                     │  • metrics + load-test engine  │   │ shared buckets,
-                    └───┬───────────┬───────────┬───┘   │ policy, events
+                    │  • config + audit in Postgres  │   │ policy, events,
+                    │  • live dashboard feed (SSE)   │   │ config changes
+                    └───┬───────────┬───────────┬───┘   │
                         │   (optional lb-2 :9001) ◄─────┤ (pub/sub)
                         │           │           │       │
                         ▼           ▼           ▼
@@ -118,10 +122,11 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
                         ┌──────────┐  ┌─────────────┐ ┌───────┐
                         │ Postgres │  │ uploads vol │ │ Redis │  response cache,
                         └──────────┘  └─────────────┘ └───────┘  rate limits, events
+                  shop data (public schema) + LB control plane & audit log (lb_config)
          backend-migrate (one-shot): prisma migrate deploy + seed, then exits
 ```
 
-**Startup order:** postgres + redis (healthy) → backend-migrate (completed) → backends (healthy) → load-balancer (healthy) → frontend. Only ports 3000, 9000, 5433 and 6380 (plus 9001 with `ha`) are published; the backends are reachable only through the load balancer.
+**Startup order:** postgres + redis (healthy) → backend-migrate (completed) → backends (healthy) → load-balancer (loads its stored configuration, then becomes healthy) → frontend. Only ports 3000, 9000, 5433 and 6380 (plus 9001 with `ha`) are published; the backends are reachable only through the load balancer.
 
 ### Request lifecycle
 
@@ -143,14 +148,15 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 | **Protocols** | HTTP/1.1 streaming proxy; WebSocket upgrade tunnelling; unbuffered Server-Sent Events exempt from idle timeouts; request bodies streamed with a bounded replay buffer and a 413 cap |
 | **Resilience** | Per-backend circuit breakers (5xx-aware); idempotency-aware retries on alternate backends (connection errors and 502/503); active health checks; zero-downtime draining; graceful shutdown that closes long-lived streams; keep-alive pooling |
 | **Shared state (Redis)** | Distributed token-bucket rate limiting (atomic Lua, Redis clock) with in-memory fallback; cluster-wide policy; cluster event feed over pub/sub; optional second LB replica |
-| **Operations** | Live metrics and per-server distribution; request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
+| **Control plane** | Servers, groups, rules and algorithm persisted in Postgres and loaded at boot; changes propagate to every replica; admin audit log with before/after per change; load-test history kept |
+| **Operations** | Live metrics and per-server distribution pushed to the dashboard over SSE (no polling); request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
 | **Security** | SSRF-validated server registration; internal-path sandboxing; timing-safe admin API key; security headers; admin secrets kept server-side via the BFF |
 | **Shop API** | REST with JWT auth and rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
 | **More API types** | WebSocket ticker; SSE ticker and order-event streams (cross-replica via Redis pub/sub); read-only GraphQL with depth and cost limits; HMAC-signed idempotent payment webhooks; asynchronous BullMQ report jobs (202 + polling) |
 | **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling), Redis cache-aside with O(1) invalidation |
 | **Dashboard** | Overview KPIs, server fleet control, routing rule editor with canary releases, traffic control (rate limits, cache, cluster events, live WebSocket ticker), algorithm switcher, load-testing console, analytics charts, request log |
 | **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
-| **Quality** | 70 load-balancer unit tests, 21 end-to-end integration tests, 69 API tests, ESLint/TypeScript clean |
+| **Quality** | 81 load-balancer unit tests, 21 end-to-end integration tests, 69 API tests, ESLint/TypeScript clean |
 
 ---
 
@@ -208,7 +214,9 @@ Seeded defaults (editable at runtime):
   - **Server-Sent Events** are flushed immediately and exempt from idle timeouts.
   - A backend dying mid-response closes the client connection instead of hanging it.
   - Long-lived streams are counted separately from active requests, so they don't block draining, and shutdown closes them at once.
-- **Health checks:** `GET /health` on every backend at a fixed interval. Unhealthy servers leave rotation and rejoin when they recover.
+- **Health checks:** `GET /health` on every backend at a fixed interval.
+  - A server leaves rotation after `HEALTH_CHECK_FALL` (3) consecutive failed probes and returns after `HEALTH_CHECK_RISE` (2) successful ones, so one lost probe doesn't flap it.
+  - The first probe of a new server, and the probe after an admin toggles simulated failure, decide immediately.
 - **Draining:** a draining server takes no new requests while in-flight ones finish. `drainFirst` removal deletes the server once it is idle.
 - **Graceful shutdown:** on SIGTERM, open WebSocket and SSE streams are closed, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
 
@@ -221,6 +229,37 @@ Seeded defaults (editable at runtime):
 - **Event feed:** health flips, circuit-breaker transitions, server lifecycle, algorithm switches and every successful admin mutation are published on `nexus:lb:events`. Each replica keeps the last 200 events from the whole cluster.
 - **Circuit breakers stay per instance** on purpose: each proxy judges backends from its own traffic. Their transitions are still shared as events.
 - **Redis outages:** the Redis client fails fast (150 ms command timeout) and reconnects with non-overlapping exponential backoff, so an outage never adds proxy latency.
+
+### Control plane & audit log (`load-balancer/src/services/controlPlane.js`)
+
+- **What is stored:** servers (id, name, host, port, weight, enabled), backend groups, routing rules (including canaries), the algorithm, and finished load tests. They live in Postgres, schema `lb_config` (`LB_DATABASE_URL`).
+- **What is not stored:** runtime state, meaning health, circuit breakers, in-flight counts, draining and simulations. Metrics and the request log stay in memory.
+- **Boot:**
+  - The stored configuration is loaded *before* the load balancer starts listening.
+  - An empty schema is seeded once from the built-in defaults. A marker row makes deleted defaults stay deleted.
+  - Migrations and seeding run under Postgres advisory locks, so replicas can start together.
+- **Writes:**
+  - Each admin request is diffed against a before-snapshot. Only the entities it changed are written, in one transaction with its audit row, *before* the response is sent.
+  - If the write fails, the in-memory change is undone and the client gets **503 `PERSISTENCE_UNAVAILABLE`**, so memory and database never disagree.
+  - Admin writes are serialized per instance.
+- **Replicas:**
+  - After a commit, a `config.changed` event (Redis pub/sub) names the changed rows. Other replicas reload just those rows.
+  - They apply them as a diff, so health, breakers and in-flight counts on other servers are untouched.
+- **Audit log:** each admin request stores:
+  - the actor (`x-admin-actor`, `dashboard` via the BFF) and client IP
+  - the replica, route, target, HTTP status and outcome (`success` / `failed` / `denied`)
+  - before/after values for every changed entity.
+
+  Rejected and unauthorised attempts are recorded too.
+- **Without `LB_DATABASE_URL`**, or when Postgres is unreachable for `LB_DATABASE_CONNECT_TIMEOUT_MS` at boot, everything runs in memory as before. The audit log then keeps the last 500 entries. Status is reported as `persistence` in `/overview` and `/cluster`.
+
+### Live dashboard feed (`GET /api/dashboard/stream`)
+
+- **What it sends:** Server-Sent Events, one event per topic: `overview`, `servers`, `metrics`, `requests` (newest 25), `events`, `cluster`, `rate_limit`, `load_test`.
+- **When:**
+  - A client gets every topic when it connects, and again after any reconnect.
+  - After that, topics are sampled every `DASHBOARD_STREAM_INTERVAL_MS` (1 s), and a topic is sent only when its content changed. An idle cluster sends only 15-second heartbeats.
+- **Cost:** sampling is shared by all clients and stops when the last one disconnects. Shutdown closes the streams immediately.
 
 ### Management API (`/api/dashboard`)
 
@@ -235,7 +274,9 @@ Seeded defaults (editable at runtime):
 | `GET\|PUT /algorithm` | Read or switch the strategy |
 | `GET\|PUT /rate-limit` | Rate-limit policy and limiter stats (PUT applies cluster-wide) |
 | `GET /events?limit&type` | Cluster event feed (type prefix filter, e.g. `server`, `circuit`, `admin`) |
-| `GET /cluster` | Instance id, Redis status, limiter backend |
+| `GET /cluster` | Instance id, Redis status, limiter backend, persistence status |
+| `GET /stream` | Live dashboard feed (Server-Sent Events) |
+| `GET /audit?limit&before&outcome&entity` | Admin audit log, newest first, cursor pagination (`before` = last id) |
 
 Rules accept an optional `canary: { enabled, targetGroup, weight }`, and `GET /overview` includes the counts of open WebSocket and SSE streams.
 | `GET\|POST /routes`, `PUT\|DELETE /routes/:id`, `POST /routes/reorder` | Routing rules |
@@ -315,9 +356,12 @@ Next.js 16 (App Router) · React 19 · Tailwind CSS 4 · Recharts.
 | Traffic Control | Redis/instance status, live price ticker over a WebSocket proxied by the LB (serving replica and tick producer), open stream counts, cluster-wide rate-limit policy editor, limiter stats, cache hit rate, live cluster event feed |
 | Load Testing | Configure and run concurrent load tests; live progress; p50/p95/p99; history |
 | Analytics | Throughput and latency time series, distribution, per-server comparison |
-| Requests Log | Paginated, filterable request history with detail view |
+| Requests Log | Paginated, filterable request history with detail view; page 1 updates live |
+| Activity | Admin audit log: outcome, actor, replica, field-level before/after for every configuration change; filters and cursor paging |
 
-The browser talks only to the Next.js **BFF** (`/api/*`). The BFF adds the admin key on the server, so it never reaches the client bundle. The header and sidebar show live load-balancer status, algorithm and backend count.
+The browser talks only to the Next.js **BFF** (`/api/*`). The BFF adds the admin key on the server, so it never reaches the client bundle, and it streams Server-Sent Events through unbuffered.
+
+**No polling:** the dashboard layout opens one `EventSource` (`/api/dashboard/stream`), and every page reads its data from it. In the network tab, the stream is the only request while you browse. Pages can pause live updates (freezing the view), and actions fetch once for instant feedback.
 
 ---
 
@@ -328,6 +372,7 @@ Root `.env` (used by Compose; see `.env.example`):
 | Variable | Purpose |
 |---|---|
 | `ADMIN_API_KEY` | Required. Protects load-balancer mutations; the BFF uses it server-side. |
+| `POSTGRES_PASSWORD` | Also used by the load balancers' `LB_DATABASE_URL` (set by compose). |
 | `AFFINITY_SECRET` | HMAC secret for sticky-session cookies. Falls back to `ADMIN_API_KEY`. |
 | `JWT_SECRET` | Required. Signs Shop API access tokens. |
 | `WEBHOOK_SECRET` | Required. HMAC secret for payment webhooks (also read by `scripts/send-webhook.mjs`). |
@@ -353,6 +398,9 @@ Root `.env` (used by Compose; see `.env.example`):
 | `REQUEST_HISTORY_LIMIT` | `100` |
 | `LOAD_TEST_MAX_REQUESTS`, `LOAD_TEST_MAX_CONCURRENCY` | `100000`, `500` |
 | `SHUTDOWN_DEADLINE_MS` | `10000` |
+| `HEALTH_CHECK_FALL`, `HEALTH_CHECK_RISE` | `3`, `2` |
+| `LB_DATABASE_URL`, `LB_DATABASE_SCHEMA`, `LB_DATABASE_CONNECT_TIMEOUT_MS` | unset (in-memory configuration), `lb_config`, `30000` |
+| `DASHBOARD_STREAM_INTERVAL_MS` | `1000` |
 | `REDIS_URL`, `REDIS_KEY_PREFIX` | unset (per-instance mode), `nexus:lb:` |
 | `LB_INSTANCE_ID` | hostname |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_CAPACITY`, `RATE_LIMIT_REFILL_PER_SEC` | `true`, `200`, `100` |
@@ -381,7 +429,7 @@ Root `.env` (used by Compose; see `.env.example`):
 
 | Suite | Command | Covers |
 |---|---|---|
-| LB unit tests (70) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), and the proxy data path against in-process backends: body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling |
+| LB unit tests (81) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), the proxy data path against in-process backends (body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling), health rise/fall thresholds, and the control plane against Postgres in a throwaway schema (seed-once, write-before-response with audit rows, restart reload, replica diffs that keep runtime state, audit paging, the dashboard stream, and revert + 503 during a database outage; skipped without Postgres) |
 | Integration (21) | `npm run test:integration` | Spawns 3 backends (on Redis DB 3, job worker off, so a running compose stack is unaffected) and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting, 90/10 canary over 1000 requests, WebSocket and SSE end to end |
 | Shop API (69) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, caching, WebSocket/SSE realtime with stream tickets, signed idempotent webhooks, BullMQ jobs, GraphQL (RBAC, depth and cost limits). Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
@@ -417,7 +465,8 @@ cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in fr
 │       ├── strategies/         # 8 algorithms + strategy manager
 │       ├── routing/            # rule engine, backend groups, HMAC session affinity
 │       ├── core/               # server pool, circuit breaker, shutdown manager
-│       ├── services/           # health checker, metrics, load-test engine, redis client, rate limiter, event bus
+│       ├── services/           # health checker, metrics, load-test engine, redis client, rate limiter, event bus,
+│       │                       #   control plane (Postgres + audit log), dashboard SSE stream
 │       ├── controllers/ routes/ middleware/ utils/   # API, auth, CORS, SSRF, path guard
 │       └── config/servers.js   # all tunables from env
 ├── backend-server/             # Shop API (TypeScript)
@@ -451,14 +500,15 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 | 2 | TypeScript Shop API, Postgres/Prisma, auth, orders, OpenAPI, 38 API tests | ✅ Done |
 | 3 | Redis: response caching (`X-Cache`), distributed rate limiting, cluster events, second LB replica | ✅ Done |
 | 4 | WebSocket/SSE proxying, B4/B6 fixes, canary weights; WebSocket, SSE, GraphQL, webhook and job APIs | ✅ Done |
-| 5 | Persistent control plane, admin audit log, SSE dashboard feed, health thresholds | ⏳ Next |
-| 6 | Dashboard redesign: design system, live topology view, chaos panel | Planned |
+| 5 | Persistent control plane, admin audit log + Activity page, SSE dashboard feed (no polling), health thresholds | ✅ Done |
+| 6 | Dashboard redesign: design system, live topology view, chaos panel | ⏳ Next |
 | 7 | Observability: Prometheus, Grafana, structured logs, tracing, k6 benchmarks | Planned |
 | 8 | Dashboard auth/RBAC, CI pipeline, final docs | Planned |
 
 ### Known limitations (tracked in the plan)
 
 - **No dashboard login yet:** anyone who can open the dashboard has admin rights through the BFF. Run it locally only until Phase 8.
-- **Load-balancer state is in memory:** rules, server changes, metrics and test history reset on restart (Phase 5).
+- **Metrics and the request log are per instance and in memory:** they reset on restart (Phase 7 moves metrics to Prometheus). Configuration and load-test history persist.
+- **Admin API shares the proxy port:** the management API is on `:9000` next to the proxied traffic (planned S6 split to a separate admin port, together with dashboard auth in Phase 8).
 - **Proxied SSE streams share the keep-alive agent:** each open stream holds one of a backend's pooled sockets. Many concurrent streams to one backend can delay its ordinary requests (Phase 5).
 - **No HTTP/2 or TLS termination at the LB:** HTTP/1.1 (with WebSocket and SSE) only. TLS is expected in front of it.
