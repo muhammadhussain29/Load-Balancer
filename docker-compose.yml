@@ -15,6 +15,7 @@ x-backend: &backend
     - uploads:/app/uploads
   depends_on:
     postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
     backend-migrate: { condition: service_completed_successfully }
   develop:
     # `docker compose watch` rebuilds the TypeScript image when sources change
@@ -29,6 +30,8 @@ x-backend-env: &backend-env
   DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@postgres:5432/nexus
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (copy .env.example to .env)}
   LOG_LEVEL: ${BACKEND_LOG_LEVEL:-info}
+  REDIS_URL: redis://redis:6379/0
+  CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-60}
 
 services:
   postgres:
@@ -47,6 +50,21 @@ services:
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks: [internal]
+    # Cache + rate-limit buckets + pub/sub only: no persistence needed, bounded memory
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      # Published for local development and the backend test suite
+      - "${REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -84,15 +102,20 @@ services:
       <<: *backend-env
       SERVER_ID: server-3
 
-  load-balancer:
+  load-balancer: &load-balancer
     build: ./load-balancer
     image: nexus/load-balancer:local
     restart: unless-stopped
     networks: [internal]
     ports:
       - "${LB_PORT:-9000}:9000"
-    environment:
+    environment: &lb-env
       PORT: "9000"
+      LB_INSTANCE_ID: lb-1
+      REDIS_URL: redis://redis:6379/0
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-200}
+      RATE_LIMIT_REFILL_PER_SEC: ${RATE_LIMIT_REFILL_PER_SEC:-100}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set (copy .env.example to .env)}
       AFFINITY_SECRET: ${AFFINITY_SECRET:-}
       # id:host:port — ids stay server-N so the seeded routing groups resolve
@@ -101,6 +124,7 @@ services:
       CORS_ALLOWED_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
       HEALTH_CHECK_INTERVAL_MS: ${HEALTH_CHECK_INTERVAL_MS:-3000}
     depends_on:
+      redis: { condition: service_healthy }
       backend-1: { condition: service_healthy }
       backend-2: { condition: service_healthy }
       backend-3: { condition: service_healthy }
@@ -112,6 +136,18 @@ services:
           target: /app/src
         - action: rebuild
           path: ./load-balancer/package.json
+
+  # Optional second load-balancer replica sharing rate limits and events via Redis:
+  #   docker compose --profile ha up -d   → http://localhost:9001
+  load-balancer-2:
+    <<: *load-balancer
+    profiles: [ha]
+    ports:
+      - "${LB2_PORT:-9001}:9000"
+    environment:
+      <<: *lb-env
+      LB_INSTANCE_ID: lb-2
+    develop: {}
 
   frontend:
     build: ./frontend
