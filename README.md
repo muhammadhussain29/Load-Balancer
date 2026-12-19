@@ -146,11 +146,11 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 | **Operations** | Live metrics and per-server distribution; request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
 | **Security** | SSRF-validated server registration; internal-path sandboxing; timing-safe admin API key; security headers; admin secrets kept server-side via the BFF |
 | **Shop API** | REST with JWT auth and rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
-| **More API types** | WebSocket ticker; SSE ticker and order-event streams (cross-replica via Redis pub/sub); read-only GraphQL with depth limiting; HMAC-signed idempotent payment webhooks; asynchronous BullMQ report jobs (202 + polling) |
+| **More API types** | WebSocket ticker; SSE ticker and order-event streams (cross-replica via Redis pub/sub); read-only GraphQL with depth and cost limits; HMAC-signed idempotent payment webhooks; asynchronous BullMQ report jobs (202 + polling) |
 | **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling), Redis cache-aside with O(1) invalidation |
 | **Dashboard** | Overview KPIs, server fleet control, routing rule editor with canary releases, traffic control (rate limits, cache, cluster events, live WebSocket ticker), algorithm switcher, load-testing console, analytics charts, request log |
 | **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
-| **Quality** | 70 load-balancer unit tests, 21 end-to-end integration tests, 68 API tests, ESLint/TypeScript clean |
+| **Quality** | 70 load-balancer unit tests, 21 end-to-end integration tests, 69 API tests, ESLint/TypeScript clean |
 
 ---
 
@@ -297,7 +297,7 @@ TypeScript · Express 5 · Prisma 7 / Postgres · Redis (ioredis) · Zod · JWT 
   - Each replica runs a BullMQ worker, so a report accepted by server-1 may be processed by server-2 and polled through server-3. Job state lives in Redis.
   - Responses report `requestedVia` and `processedBy`.
   - Redis runs with `noeviction` because BullMQ requires it.
-- **GraphQL:** resolvers are lazy (nested fields are only queried when selected), `first` is capped at 50, and a validation rule rejects queries deeper than 6 levels. `me` and `user` follow the REST RBAC rules.
+- **GraphQL:** resolvers are lazy (nested fields are only queried when selected), `first` is capped at 50. Two validation rules reject queries deeper than 6 levels and queries whose estimated cost (fields × list fan-out, aliases included) exceeds 2000, with error code `QUERY_TOO_EXPENSIVE`. `me` and `user` follow the REST RBAC rules.
 - The **failure/latency simulation** (`/_simulation`) is internal. The load balancer blocks it from the public internet.
 
 ---
@@ -382,8 +382,8 @@ Root `.env` (used by Compose; see `.env.example`):
 | Suite | Command | Covers |
 |---|---|---|
 | LB unit tests (70) | `npm run test:unit-all` | Strategies, routing, affinity and canary splits, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine, rate limiter and event bus (Redis tests run when `localhost:6380` is reachable, otherwise skipped), and the proxy data path against in-process backends: body replay, 413, 502/503 retries, SSE, mid-stream failure, WebSocket tunnelling |
-| Integration (21) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting, 90/10 canary over 1000 requests, WebSocket and SSE end to end |
-| Shop API (68) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, caching, WebSocket/SSE realtime with stream tickets, signed idempotent webhooks, BullMQ jobs, GraphQL (RBAC, depth limit). Needs Postgres and Redis (`docker compose up -d postgres redis`). |
+| Integration (21) | `npm run test:integration` | Spawns 3 backends (on Redis DB 3, job worker off, so a running compose stack is unaffected) and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions, rate limiting, 90/10 canary over 1000 requests, WebSocket and SSE end to end |
+| Shop API (69) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine, caching, WebSocket/SSE realtime with stream tickets, signed idempotent webhooks, BullMQ jobs, GraphQL (RBAC, depth and cost limits). Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
 | Frontend | `cd frontend && npx eslint src && npx tsc --noEmit` | Lint and types |
 
@@ -460,4 +460,5 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 
 - **No dashboard login yet:** anyone who can open the dashboard has admin rights through the BFF. Run it locally only until Phase 8.
 - **Load-balancer state is in memory:** rules, server changes, metrics and test history reset on restart (Phase 5).
+- **Proxied SSE streams share the keep-alive agent:** each open stream holds one of a backend's pooled sockets. Many concurrent streams to one backend can delay its ordinary requests (Phase 5).
 - **No HTTP/2 or TLS termination at the LB:** HTTP/1.1 (with WebSocket and SSE) only. TLS is expected in front of it.

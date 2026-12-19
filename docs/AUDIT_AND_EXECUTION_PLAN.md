@@ -356,7 +356,10 @@ Each phase is one reviewable unit: a git commit or branch, ending with a short `
 - **Webhooks:** idempotency is stored in Postgres (a `webhook_events` table, new migration) rather than Redis, so it survives Redis loss and records an audit outcome per event.
 - **Jobs:** BullMQ forced Redis from `allkeys-lru` to `noeviction`. Cache entries and buckets carry TTLs, and failed writes degrade gracefully.
 - **Found in testing:** Redis pub/sub channels ignore the logical database. With the stack running, test processes on DB 1/2 received the stack's messages (and vice versa: a unit test's rate-limit policy could reach the live load balancers). Channel names now include the database number on both services.
-- **GraphQL:** graphql 17 + graphql-http, lazy resolvers, depth limit 6. N+1 batching (DataLoader) is deliberately left out for a read-only demo API.
+- **Integration isolation:** the integration test's backends now use Redis DB 3 with the job worker off, so they no longer join the running stack's ticker lease or job queue. Lease owners are unique per process.
+- **Canaries:** a disabled canary keeps its remembered group but is not validated and does not block deleting that group.
+- **GraphQL:** graphql 17 + graphql-http, lazy resolvers, depth limit 6 and a cost limit of 2000 (fields × list fan-out, aliases included). N+1 batching (DataLoader) is deliberately left out for a read-only demo API.
+- **Deferred to Phase 5:** proxied SSE streams use the shared keep-alive agent, so many streams to one backend can delay its ordinary requests. Fix: a separate agent for `Accept: text/event-stream`.
 
 ### Phase 5: Persistent control plane and real-time dashboard feed (medium)
 **Goal:** the LB behaves like real infrastructure.
