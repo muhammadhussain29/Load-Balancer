@@ -167,6 +167,11 @@ function startLoadBalancer(port = 9000) {
       ALLOWED_BACKEND_HOSTS: "localhost,127.0.0.1,::1",
       HEALTH_CHECK_INTERVAL_MS: "1000", // Fast 1s check for responsiveness in test
       HEALTH_CHECK_TIMEOUT_MS: "500",
+      // Failover/recovery timings below assume single-probe decisions
+      HEALTH_CHECK_FALL: "1",
+      HEALTH_CHECK_RISE: "1",
+      // No control-plane database: configuration stays in memory for the test run
+      LB_DATABASE_URL: "",
       PROXY_TIMEOUT_MS: "2000",
       // Generous default so bursty tests are not throttled; Test 18 tightens it explicitly.
       // Redis is not used here: the in-memory limiter path is exercised.

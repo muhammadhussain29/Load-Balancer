@@ -84,7 +84,11 @@ export const config = {
   healthCheck: {
     intervalMs: parseInt(process.env.HEALTH_CHECK_INTERVAL_MS || "5000", 10),
     timeoutMs: parseInt(process.env.HEALTH_CHECK_TIMEOUT_MS || "2000", 10),
-    path: "/health"
+    path: "/health",
+    // Consecutive failed probes before a healthy server is taken out of rotation (fall),
+    // and consecutive successful probes before an unhealthy one returns (rise)
+    fall: Math.max(1, parseInt(process.env.HEALTH_CHECK_FALL || "3", 10)),
+    rise: Math.max(1, parseInt(process.env.HEALTH_CHECK_RISE || "2", 10))
   },
   proxy: {
     timeoutMs: parseInt(process.env.PROXY_TIMEOUT_MS || "10000", 10),

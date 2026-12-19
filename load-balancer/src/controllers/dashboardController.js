@@ -561,7 +561,7 @@ class DashboardController {
 
       // If failure state changed, immediately probe health to synchronize health status
       if (updates.failed !== undefined) {
-        await healthChecker.checkServer(server);
+        await healthChecker.checkServer(server, { decisive: true });
       }
 
       return successResponse(

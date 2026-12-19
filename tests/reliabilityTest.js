@@ -270,6 +270,33 @@ test("Server Draining: Removal with drainFirst waits for active requests to reac
 });
 
 // 4. Graceful Shutdown Manager
+test("Health thresholds: fall/rise counts prevent flapping; first probe decides (B5)", () => {
+  const pool = new ServerPool([{ id: "s1", host: "localhost", port: 1 }]);
+  const opts = { fall: 3, rise: 2 };
+  const healthy = () => pool.getServerById("s1").healthy;
+
+  // First probe decides immediately (a backend that is down at boot leaves rotation at once)
+  pool.recordHealthProbe("s1", false, opts);
+  assert.strictEqual(healthy(), false);
+  // One success is not enough to return; two are
+  pool.recordHealthProbe("s1", true, opts);
+  assert.strictEqual(healthy(), false);
+  pool.recordHealthProbe("s1", true, opts);
+  assert.strictEqual(healthy(), true);
+  // Two lost probes don't remove a healthy server; a success resets the count
+  pool.recordHealthProbe("s1", false, opts);
+  pool.recordHealthProbe("s1", false, opts);
+  pool.recordHealthProbe("s1", true, opts);
+  pool.recordHealthProbe("s1", false, opts);
+  pool.recordHealthProbe("s1", false, opts);
+  assert.strictEqual(healthy(), true);
+  pool.recordHealthProbe("s1", false, opts);
+  assert.strictEqual(healthy(), false);
+  // A decisive probe (admin toggled simulated failure) applies immediately
+  pool.recordHealthProbe("s1", true, { ...opts, decisive: true });
+  assert.strictEqual(healthy(), true);
+});
+
 test("Graceful Shutdown: Drains in-flight requests cleanly within deadline", async () => {
   shutdownManager.reset();
 

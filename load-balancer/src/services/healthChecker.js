@@ -12,6 +12,8 @@ class HealthChecker {
     this.intervalMs = options.intervalMs;
     this.timeoutMs = options.timeoutMs;
     this.path = options.path;
+    this.rise = options.rise ?? 2;
+    this.fall = options.fall ?? 3;
     this.timer = null;
     this.isRunning = false;
   }
@@ -21,8 +23,15 @@ class HealthChecker {
    * @param {Object} server
    * @returns {Promise<boolean>}
    */
-  async checkServer(server) {
+  async checkServer(server, { decisive = false } = {}) {
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        this.pool.recordHealthProbe(server.server_id, ok, { rise: this.rise, fall: this.fall, decisive });
+        resolve(ok);
+      };
       const options = {
         hostname: server.host,
         port: server.port,
@@ -43,29 +52,23 @@ class HealthChecker {
           if (res.statusCode >= 200 && res.statusCode < 300) {
             try {
               const json = JSON.parse(body);
-              const isHealthy = json.status === "healthy";
-              this.pool.setServerHealth(server.server_id, isHealthy);
-              resolve(isHealthy);
+              done(json.status === "healthy");
             } catch {
-              this.pool.setServerHealth(server.server_id, false);
-              resolve(false);
+              done(false);
             }
           } else {
-            this.pool.setServerHealth(server.server_id, false);
-            resolve(false);
+            done(false);
           }
         });
       });
 
       req.on("timeout", () => {
         req.destroy();
-        this.pool.setServerHealth(server.server_id, false);
-        resolve(false);
+        done(false);
       });
 
       req.on("error", () => {
-        this.pool.setServerHealth(server.server_id, false);
-        resolve(false);
+        done(false);
       });
 
       req.end();
@@ -88,7 +91,7 @@ class HealthChecker {
     this.isRunning = true;
 
     console.log(
-      `[HealthChecker] Started monitoring (${this.pool.getAllServers().length} backends every ${this.intervalMs}ms, timeout ${this.timeoutMs}ms)`
+      `[HealthChecker] Started monitoring (${this.pool.getAllServers().length} backends every ${this.intervalMs}ms, timeout ${this.timeoutMs}ms, fall ${this.fall}, rise ${this.rise})`
     );
 
     // Initial check right away

@@ -419,10 +419,7 @@ class ServerPool {
     const server = this.servers.find((s) => s.server_id === serverId);
     if (!server) return null;
 
-    const previousHealth = server.healthy;
-    server.healthy = isHealthy;
     server.lastHealthCheck = new Date().toISOString();
-
     if (isHealthy) {
       server.consecutiveSuccesses += 1;
       server.consecutiveFailures = 0;
@@ -430,21 +427,57 @@ class ServerPool {
       server.consecutiveFailures += 1;
       server.consecutiveSuccesses = 0;
     }
-
-    if (previousHealth !== isHealthy) {
-      console.log(
-        `[ServerPool] Server '${serverId}' health changed: ${previousHealth ? "HEALTHY" : "UNHEALTHY"} -> ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`
-      );
-      this.notifyListeners();
-      eventBus.emit(
-        "server.health",
-        `Server ${serverId} is now ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`,
-        { server_id: serverId, healthy: isHealthy },
-        isHealthy ? "success" : "error"
-      );
-    }
-
+    if (server.healthy !== isHealthy) this._applyHealth(server, isHealthy);
     return { ...server };
+  }
+
+  /**
+   * Records the result of one health probe and flips health only once a threshold is
+   * reached: `fall` consecutive failures take a healthy server out of rotation, `rise`
+   * consecutive successes bring an unhealthy one back. This stops a single slow or lost
+   * probe from flapping a server. The first probe of a server (at boot or after it is
+   * added) and probes marked `decisive` (an admin just changed its simulated failure)
+   * apply immediately.
+   * @param {string} serverId
+   * @param {boolean} ok
+   * @param {{ rise?: number, fall?: number, decisive?: boolean }} [options]
+   */
+  recordHealthProbe(serverId, ok, { rise = config.healthCheck.rise, fall = config.healthCheck.fall, decisive = false } = {}) {
+    const server = this.servers.find((s) => s.server_id === serverId);
+    if (!server) return null;
+
+    const firstProbe = server.lastHealthCheck === null;
+    if (ok) {
+      server.consecutiveSuccesses += 1;
+      server.consecutiveFailures = 0;
+    } else {
+      server.consecutiveFailures += 1;
+      server.consecutiveSuccesses = 0;
+    }
+    server.lastHealthCheck = new Date().toISOString();
+
+    let next = server.healthy;
+    if (firstProbe || decisive) next = ok;
+    else if (server.healthy && server.consecutiveFailures >= fall) next = false;
+    else if (!server.healthy && server.consecutiveSuccesses >= rise) next = true;
+
+    if (next !== server.healthy) this._applyHealth(server, next);
+    return { ...server };
+  }
+
+  _applyHealth(server, isHealthy) {
+    const previousHealth = server.healthy;
+    server.healthy = isHealthy;
+    console.log(
+      `[ServerPool] Server '${server.server_id}' health changed: ${previousHealth ? "HEALTHY" : "UNHEALTHY"} -> ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`
+    );
+    this.notifyListeners();
+    eventBus.emit(
+      "server.health",
+      `Server ${server.server_id} is now ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`,
+      { server_id: server.server_id, healthy: isHealthy },
+      isHealthy ? "success" : "error"
+    );
   }
 
   /**
