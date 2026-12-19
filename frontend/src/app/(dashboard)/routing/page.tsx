@@ -17,6 +17,7 @@ import { routingService } from '@/lib/api/routingService';
 import { RoutingRule, BackendGroup, RuleFormData } from '@/types/routing';
 import { RuleTable } from '@/components/routing/RuleTable';
 import { BackendGroupCards } from '@/components/routing/BackendGroupCards';
+import { getErrorMessage } from '@/lib/errors';
 import { AddEditRuleModal } from '@/components/routing/AddEditRuleModal';
 import { DeleteRuleDialog } from '@/components/routing/DeleteRuleDialog';
 
@@ -50,12 +51,10 @@ export default function RoutingPage() {
       const overview = await routingService.getRoutingOverview();
       setRules(overview.rules || []);
       setGroups(overview.backendGroups || []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load routing data:', err);
       setError(
-        err.response?.data?.message ||
-        err.message ||
-        'Failed to connect to routing management API. Make sure load balancer is running.'
+        getErrorMessage(err, 'Failed to connect to routing management API. Make sure load balancer is running.')
       );
     } finally {
       setIsLoading(false);
@@ -63,8 +62,12 @@ export default function RoutingPage() {
     }
   }, []);
 
+  // Initial load runs from a timer callback (not synchronously in the effect body)
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadData]);
 
   // Clear success notification after 4s
@@ -109,9 +112,9 @@ export default function RoutingPage() {
       setEditingRule(null);
       await loadData(true);
       return { warnings: result?.warnings || [] };
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Save rule error:', err);
-      const msg = err.response?.data?.message || err.message || 'Failed to save routing rule. Check input values.';
+      const msg = getErrorMessage(err, 'Failed to save routing rule. Check input values.');
       setError(msg);
       throw err;
     }
@@ -127,9 +130,9 @@ export default function RoutingPage() {
       setIsDeleteOpen(false);
       setRuleToDelete(null);
       await loadData(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Delete rule error:', err);
-      setError(err.response?.data?.message || err.message || 'Failed to delete routing rule.');
+      setError(getErrorMessage(err, 'Failed to delete routing rule.'));
     } finally {
       setIsDeleting(false);
     }
@@ -143,8 +146,8 @@ export default function RoutingPage() {
       });
       setSuccessMsg(`Rule "${rule.name}" is now ${!rule.enabled ? 'enabled' : 'disabled'}.`);
       await loadData(true);
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to toggle rule state.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to toggle rule state.'));
     }
   };
 
@@ -164,8 +167,8 @@ export default function RoutingPage() {
       await routingService.reorderRules(ruleIds);
       setSuccessMsg('Rule priorities updated.');
       await loadData(true);
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to reorder rules.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to reorder rules.'));
     }
   };
 
@@ -337,6 +340,7 @@ export default function RoutingPage() {
 
       {/* Add / Edit Modal */}
       <AddEditRuleModal
+        key={isModalOpen ? editingRule?.id ?? "new" : "closed"}
         isOpen={isModalOpen}
         onClose={() => {
           setIsModalOpen(false);

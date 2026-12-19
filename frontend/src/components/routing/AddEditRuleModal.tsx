@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { X, Route, AlertTriangle, Info, CheckCircle2 } from "lucide-react";
+import React, { useState } from "react";
+import { X, Route, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import {
@@ -31,65 +31,63 @@ export function AddEditRuleModal({
 }: AddEditRuleModalProps) {
   const isEditing = Boolean(rule);
 
-  const [name, setName] = useState("");
-  const [priority, setPriority] = useState<number>(10);
-  const [type, setType] = useState<RouteType>("path");
-  const [matchType, setMatchType] = useState<MatchType>("prefix");
-  const [path, setPath] = useState("/api/");
-  const [headerName, setHeaderName] = useState("x-version");
-  const [headerValue, setHeaderValue] = useState("v2");
-  const [host, setHost] = useState("api.example.com");
-  const [targetGroup, setTargetGroup] = useState("users");
-  const [affinityEnabled, setAffinityEnabled] = useState(false);
-  const [cookieName, setCookieName] = useState("LB_AFFINITY");
-  const [ttlSeconds, setTtlSeconds] = useState(3600);
-  const [enabled, setEnabled] = useState(true);
+  // Initial form values are derived once per mount. The parent remounts this
+  // component (via `key`) whenever it opens for a different rule.
+  const [initial] = useState(() => {
+    if (rule) {
+      return {
+        name: rule.name,
+        priority: rule.priority,
+        type: rule.type,
+        matchType: rule.match.matchType,
+        path: rule.match.path || "/api/",
+        headerName: rule.match.header || "x-version",
+        headerValue: rule.match.value || "v2",
+        host: rule.match.host || "api.example.com",
+        targetGroup: rule.targetGroup,
+        affinityEnabled: Boolean(rule.affinity?.enabled),
+        cookieName: rule.affinity?.cookieName || "LB_AFFINITY",
+        ttlSeconds: rule.affinity?.ttlSeconds || 3600,
+        enabled: rule.enabled,
+      };
+    }
+    // Create mode defaults: pick next priority (max priority + 10)
+    const maxPri =
+      existingRules.length > 0 ? Math.max(...existingRules.map((r) => r.priority)) : 0;
+    return {
+      name: "",
+      priority: maxPri + 10,
+      type: "path" as RouteType,
+      matchType: "prefix" as MatchType,
+      path: "/api/",
+      headerName: "x-version",
+      headerValue: "v2",
+      host: "api.example.com",
+      targetGroup: groups[0]?.name || "default",
+      affinityEnabled: false,
+      cookieName: "LB_AFFINITY",
+      ttlSeconds: 3600,
+      enabled: true,
+    };
+  });
+
+  const [name, setName] = useState(initial.name);
+  const [priority, setPriority] = useState<number>(initial.priority);
+  const [type, setType] = useState<RouteType>(initial.type);
+  const [matchType, setMatchType] = useState<MatchType>(initial.matchType);
+  const [path, setPath] = useState(initial.path);
+  const [headerName, setHeaderName] = useState(initial.headerName);
+  const [headerValue, setHeaderValue] = useState(initial.headerValue);
+  const [host, setHost] = useState(initial.host);
+  const [targetGroup, setTargetGroup] = useState(initial.targetGroup);
+  const [affinityEnabled, setAffinityEnabled] = useState(initial.affinityEnabled);
+  const [cookieName, setCookieName] = useState(initial.cookieName);
+  const [ttlSeconds, setTtlSeconds] = useState(initial.ttlSeconds);
+  const [enabled] = useState(initial.enabled);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
-
-  // Synchronize form when modal opens or target rule changes
-  useEffect(() => {
-    if (!isOpen) return;
-
-    if (rule) {
-      setName(rule.name);
-      setPriority(rule.priority);
-      setType(rule.type);
-      setMatchType(rule.match.matchType);
-      setPath(rule.match.path || "/api/");
-      setHeaderName(rule.match.header || "x-version");
-      setHeaderValue(rule.match.value || "v2");
-      setHost(rule.match.host || "api.example.com");
-      setTargetGroup(rule.targetGroup);
-      setAffinityEnabled(Boolean(rule.affinity?.enabled));
-      setCookieName(rule.affinity?.cookieName || "LB_AFFINITY");
-      setTtlSeconds(rule.affinity?.ttlSeconds || 3600);
-      setEnabled(rule.enabled);
-    } else {
-      // Create mode defaults: pick next priority (max priority + 10)
-      const maxPri = existingRules.length > 0
-        ? Math.max(...existingRules.map((r) => r.priority))
-        : 0;
-      setName("");
-      setPriority(maxPri + 10);
-      setType("path");
-      setMatchType("prefix");
-      setPath("/api/");
-      setHeaderName("x-version");
-      setHeaderValue("v2");
-      setHost("api.example.com");
-      setTargetGroup(groups[0]?.name || "default");
-      setAffinityEnabled(false);
-      setCookieName("LB_AFFINITY");
-      setTtlSeconds(3600);
-      setEnabled(true);
-    }
-
-    setError(null);
-    setWarnings([]);
-  }, [isOpen, rule, existingRules, groups]);
 
   if (!isOpen) return null;
 

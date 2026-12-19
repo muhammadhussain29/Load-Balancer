@@ -6,19 +6,14 @@ import {
   Play,
   Square,
   RefreshCw,
-  Clock,
-  CheckCircle2,
   AlertTriangle,
   Zap,
   Activity,
-  Layers,
-  ArrowRight,
   Server,
   BarChart2,
   Sliders,
   ChevronDown,
-  ChevronUp,
-  RotateCcw
+  ChevronUp
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -68,8 +63,12 @@ export default function LoadTestingPage() {
     }
   }, []);
 
+  // Initial load runs from a timer callback (not synchronously in the effect body)
   useEffect(() => {
-    fetchHistory();
+    const timer = setTimeout(() => {
+      void fetchHistory();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchHistory]);
 
   // Polling loop for active test

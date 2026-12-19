@@ -127,8 +127,12 @@ export default function AlgorithmsPage() {
     }
   }, []);
 
+  // Initial load runs from a timer callback (not synchronously in the effect body)
   useEffect(() => {
-    fetchConfig();
+    const timer = setTimeout(() => {
+      void fetchConfig();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchConfig]);
 
   // Execute algorithm switch

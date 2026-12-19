@@ -53,7 +53,7 @@ export const DeleteRuleDialog: React.FC<DeleteRuleDialogProps> = ({
         <div className="px-6 py-5 space-y-4">
           <p className="text-sm text-slate-300">
             Are you sure you want to permanently delete the rule{' '}
-            <strong className="text-white font-medium">"{rule.name}"</strong>?
+            <strong className="text-white font-medium">&ldquo;{rule.name}&rdquo;</strong>?
           </p>
 
           {/* Rule summary box */}
