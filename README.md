@@ -1,468 +1,359 @@
-# Production-Inspired Layer 7 HTTP Load Balancer in Node.js
+# Nexus — Layer 7 Load Balancer, Shop API & Control Dashboard
 
-A high-performance, modular Layer 7 HTTP Load Balancer built from scratch using Node.js, Express.js, and a Next.js 16 App Router monitoring dashboard. Features **Advanced Application-Layer Routing & Cryptographic Session Affinity (Step 4)**, a **Multi-Algorithm Routing Engine (8 Selectable Strategies)**, smooth weight interleaving, virtual-node consistent hashing, live zero-downtime hot switching, per-backend circuit breakers, safe retries, zero-downtime server draining, controlled concurrent load testing, background health monitoring, streaming reverse proxying, in-memory telemetry, SSRF defense-in-depth, internal route sandboxing, administrative API authentication, and a secure Next.js Backend-for-Frontend (BFF) architecture.
+A from-scratch **HTTP (Layer 7) load balancer** written in Node.js. It runs in front of a horizontally scaled **TypeScript e-commerce API** (Postgres + Prisma) and comes with a **Next.js dashboard** for watching and controlling traffic live. One command starts the whole system in Docker.
 
----
-
-## 1. Project Overview
-
-This project implements a complete, transparent Layer 7 reverse proxy and multi-algorithm load balancing architecture:
-- **Advanced Application-Layer Routing & Session Affinity (Step 4)**:
-  - **Path-Based Routing**: Safe prefix matching with boundary checking (e.g. `/api/users` routes to `users` group while rejecting unauthorized suffixes like `/api/users-evil`) and exact URI matching.
-  - **Header-Based Routing**: Case-insensitive HTTP header matching with exact, prefix, and safe regex pattern support (e.g. routing based on `x-version: v2` or `x-tenant-tier: enterprise`).
-  - **Host-Based Routing**: Domain and host-header routing with automatic port stripping (`api.example.com:9000` -> `api.example.com`) supporting exact domains and suffix matching.
-  - **Target Backend Groups**: Logical named groups (`default`, `users`, `products`, `special`) with fallback chains decoupling routing rules from physical nodes and algorithm strategies.
-  - **Priority Ordering & Collision Detection**: Ascending priority order (#1 highest, first-match-wins) with duplicate path and priority collision warnings, plus atomic reordering.
-  - **Cryptographic Session Affinity (Sticky Sessions)**: Tamper-resistant `LB_AFFINITY` cookies signed with HMAC-SHA256 and verified using constant-time comparison (`crypto.timingSafeEqual`). Includes TTL expiration enforcement, real-time node eligibility verification (unhealthy/draining/open-circuit nodes are automatically excluded), and seamless zero-downtime fallback with fresh cookie issuance.
-- **Multi-Algorithm Routing Engine (Step 1)**: Modular strategy architecture supporting eight (8) distinct algorithms:
-  1. **Round Robin**: Sequential, deterministic circular distribution.
-  2. **Weighted Round Robin**: Smooth Nginx-style interleaving without clustering.
-  3. **Random**: Uniform stateless random selection.
-  4. **Weighted Random**: Cumulative probability slice distribution.
-  5. **Least Connections**: Dispatches to lowest active concurrency with Round Robin tie-breaking.
-  6. **Weighted Least Connections**: Normalizes in-flight concurrency against server capacity via cross-multiplication.
-  7. **IP Hash**: Deterministic 32-bit FNV-1a client IP hashing for session affinity.
-  8. **Consistent Hashing**: Virtual-node hash ring (100–160 vnodes/weight) with minimal remapping ($\mathcal{O}(\log N)$ binary search lookup).
-- **Runtime Hot-Switching**: Switch algorithms dynamically at runtime via dashboard or protected REST API (`POST /api/dashboard/algorithm`) without restarting the server or dropping connections.
-- **Controlled Concurrent Load Testing Engine (Step 2)**: Native Node.js backend-driven HTTP benchmark generator:
-  - Configurable request volumes (10, 100, 1,000, 10,000, 100,000, Custom) and concurrency limits (up to 500 in-flight workers).
-  - Worker pool scheduling loop with persistent `http.Agent` socket reuse.
-  - Memory-bounded ($\approx 40 \text{ KB}$) frequency histogram computing exact p50 (median), p95, and p99 latency percentiles.
-  - Single-active-test lock (HTTP 409 Conflict guard against overlapping runs) and immediate atomic abort control.
-  - Granular error attribution distinguishing generator-level network failures from upstream load-balancer/backend errors.
-- **Reliability and Fault Tolerance (Step 3)**:
-  - **Per-Backend Circuit Breakers**: Finite state machine (`CLOSED`, `OPEN`, `HALF_OPEN`) per node with configurable failure threshold (5), cool-down period (10s), and probe budgets. Fast-fails traffic immediately when tripped to prevent cascading upstream outages. Strict separation from background health check state.
-  - **Safe Retries Engine**: Automatic re-dispatch to alternate eligible backends on transient connection failures (`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`). Enforces strict RFC 7231 idempotency rules: non-idempotent methods (`POST`/`PATCH`) are only retried if failure occurred prior to TCP connection establishment (`!connected`). Never retries after response headers are sent (`headersSent`). Injects `x-retry-count` header.
-  - **Zero-Downtime Server Draining**: Operators can drain servers via UI or `POST /servers/:id/drain`. Draining servers immediately reject new traffic while allowing active in-flight connections to complete naturally. Graceful server removal with `drainFirst: true`.
-  - **Graceful Shutdown**: Intercepts `SIGINT`/`SIGTERM`, stops incoming traffic with 503 (`Connection: close`), pauses health checks, drains in-flight requests within a 10s deadline, and force-terminates lingering sockets.
-  - **Connection Pooling & HTTP Keep-Alive**: Persistent socket pooling using tuned `http.Agent` (`keepAlive: true`, `maxSockets: 100`) and synchronized server timeouts (`keepAliveTimeout: 65s`, `headersTimeout: 66s`).
-- **Server Pool & Health Checking**: Continuous heartbeat monitoring (`/health`) with automatic exclusion of dead servers and automatic recovery when they come back online.
-- **Independent State**: Server health (`healthy: true/false`) and administrative state (`enabled: true/false`) are maintained separately.
-- **Native HTTP Streaming Proxy**: Proxies requests and responses via Node's native `http.request` stream without buffering unlimited bodies in memory.
-- **Security Hardening (Step 0)**:
-  - **Internal Route Sandboxing**: Blocks public proxy access to internal backend paths (`/_simulation` and `/_*`) with POSIX path normalization and multi-round percent-decoding against directory traversal.
-  - **SSRF Defense-in-Depth**: Strict IP/hostname validation on dynamic server registration (`POST` and `PUT`), blocking link-local (`169.254.0.0/16`), cloud metadata (AWS, GCP, Azure, Alibaba), and enforcing local development allowlists via DNS resolution verification without relying exclusively on regular expressions.
-  - **Administrative Authentication**: Environment-based API key (`ADMIN_API_KEY`) verification using constant-time `crypto.timingSafeEqual` comparison on all mutating dashboard operations.
-  - **Frontend BFF Architecture**: Next.js App Router Backend-for-Frontend (`src/app/api/[...path]`) proxies browser mutations, injecting credentials on the server side so secrets are never leaked to client bundles or URLs.
-  - **Security Headers & Sanitization**: Enforces `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, 1MB request body limits, and strips sensitive tokens (`x-api-key`) and RFC 7230 §6.1 connection tokens before upstream proxying.
-- **Observability & Metrics**: Real-time tracking of request counts, response latency (min, max, average), per-server distribution, active algorithm tracking, and capped recent request logs.
-- **Interactive Monitoring Dashboard**: Next.js 16 App Router UI with real-time KPI cards, interactive algorithm selector & confirmation dialogs, server fleet controls, paginated request logs, behavior simulation controls, and Recharts performance analytics.
+> **What this project demonstrates:** reverse proxying, 8 load-balancing algorithms, circuit breakers, safe retries, health checking, draining, rule-based routing and sticky sessions. Behind the proxy is a production-style API with JWT auth, transactional orders, OpenAPI docs, tests and containerised deployment.
 
 ---
 
-## 2. Architecture Diagram
+## Contents
+
+1. [Quick start](#1-quick-start)
+2. [Architecture](#2-architecture)
+3. [Feature overview](#3-feature-overview)
+4. [Load balancer in depth](#4-load-balancer-in-depth)
+5. [Shop API (backend)](#5-shop-api-backend)
+6. [Dashboard (frontend)](#6-dashboard-frontend)
+7. [Configuration](#7-configuration)
+8. [Testing](#8-testing)
+9. [Local development without Docker](#9-local-development-without-docker)
+10. [Project structure](#10-project-structure)
+11. [Roadmap & status](#11-roadmap--status)
+
+---
+
+## 1. Quick start
+
+**Requirements:** Docker with Compose v2.
+
+```bash
+cp .env.example .env            # then set the secrets in .env
+docker compose up -d --build    # or: npm run docker:up
+```
+
+| URL | What |
+|---|---|
+| http://localhost:3000 | Control dashboard |
+| http://localhost:9000 | Load balancer (public entry point for API traffic) |
+| http://localhost:9000/docs | Swagger UI for the Shop API (served through the load balancer) |
+| http://localhost:9000/api/dashboard/overview | Load balancer management API |
+| `localhost:5433` | Postgres (published for local development and tests) |
+
+Try it:
+
+```bash
+# Watch requests rotate across replicas
+for i in 1 2 3 4; do curl -si localhost:9000/api/system/info | grep -i x-served-by; done
+
+# Path routing: /api/products → "products" backend group (server-2, server-3)
+curl -si "localhost:9000/api/products?category=electronics&sort=price_desc&limit=3"
+
+# Header routing: API version pinning → "special" group (server-3), v2 response shape
+curl -si -H "x-version: v2" "localhost:9000/api/products?limit=2"
+
+# Log in (seeded accounts) and place an order
+curl -s -H "Content-Type: application/json" \
+  -d '{"email":"customer1@nexus.dev","password":"Password123!"}' localhost:9000/api/auth/login
+```
+
+**Seeded accounts:** `admin@nexus.dev` / `Admin123!` (ADMIN), and `customer1..24@nexus.dev` / `Password123!` (CUSTOMER).
+
+Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source change), `npm run docker:smoke` (end-to-end failover check), `npm run docker:down`.
+
+---
+
+## 2. Architecture
 
 ```text
-                                CLIENT BROWSER
-                         (Next.js Dashboard Port 3000)
-                                      |
-                        +-------------+-------------+
-                        |                           |
-                        | (Client-side /api/*)      | (Public App Traffic)
-                        v                           v
-              +-------------------+       +-----------------------+
-              |   Next.js BFF     |       |                       |
-              |  Route Handler    |       |                       |
-              | (Injects API Key) |       |                       |
-              +-------------------+       |                       |
-                        |                 |                       |
-                        +--------+--------+                       |
-                                 |                                |
-                                 v                                v
-                     +------------------------------------------------+
-                     |             HTTP LOAD BALANCER                 |
-                     |               localhost:9000                   |
-                     +------------------------------------------------+
-                     | • Security Headers & CORS Middleware           |
-                     | • Internal Path Sandboxing (Blocks /_* [403])  |
-                     | • Admin Auth Middleware (API Key Guard [401])   |
-                     | • SSRF Validation (Allowlist & IP Ranges [400]) |
-                     | • Strategy Manager (8 Selectable Algorithms)   |
-                     | • Native HTTP Streaming Proxy                  |
-                     | • Heartbeat Health Monitor (/health)           |
-                     | • In-Memory Metrics & History                  |
-                     +------------------------------------------------+
-                                          |
-                       +------------------+------------------+
-                       | Multi-Algorithm Request Dispatch    |
-                       v                  v                  v
-               +---------------+  +---------------+  +---------------+
-               |   Server 1    |  |   Server 2    |  |   Server 3    |
-               |  server-1     |  |  server-2     |  |  server-3     |
-               |  Port: 8001   |  |  Port: 8002   |  |  Port: 8003   |
-               +---------------+  +---------------+  +---------------+
+                    ┌───────────────────────────────┐
+  Browser ─────────►│  frontend  (Next.js 16)  :3000 │
+                    │  BFF route /api/* injects the  │
+                    │  admin key server-side         │
+                    └───────────────┬───────────────┘
+                                    │ management API
+  API clients ─────►┌───────────────▼───────────────┐
+  (curl, k6, ...)   │  load-balancer  (Node.js) :9000│
+                    │  • 8 strategies, hot-swappable │
+                    │  • path/header/host rules      │
+                    │  • HMAC sticky sessions        │
+                    │  • circuit breakers, retries   │
+                    │  • health checks, draining     │
+                    │  • metrics + load-test engine  │
+                    └───┬───────────┬───────────┬───┘
+                        ▼           ▼           ▼
+                   backend-1   backend-2   backend-3      same image,
+                   (server-1)  (server-2)  (server-3)     different SERVER_ID
+                        │           │           │
+                        └─────┬─────┴─────┬─────┘
+                              ▼           ▼
+                        ┌──────────┐  ┌─────────────┐
+                        │ Postgres │  │ uploads vol │   shared by replicas
+                        └──────────┘  └─────────────┘
+         backend-migrate (one-shot): prisma migrate deploy + seed, then exits
 ```
+
+**Startup order:** postgres (healthy) → backend-migrate (completed) → backends (healthy) → load-balancer (healthy) → frontend. Only ports 3000, 9000 and 5433 are published; the backends are reachable only through the load balancer.
+
+### Request lifecycle
+
+1. A client calls `:9000/api/...`. The load balancer assigns or propagates an `x-request-id`.
+2. Internal paths (`/_*`, including encoded and traversal variants) are rejected with 403.
+3. The **rule engine** matches rules in priority order (header → path → host) and picks a **backend group**. A **sticky-session cookie**, if present and valid, pins the request to one server.
+4. The active **strategy** picks a server among the group's *eligible* servers: healthy, enabled, not draining, and with a circuit that allows traffic.
+5. The request is streamed to the backend over a keep-alive pool. Connection failures are **retried** on another server when safe (idempotency rules).
+6. The response streams back with `x-served-by`, `x-target-group`, `x-matched-rule` and, when relevant, `x-retry-count` / `x-session-affinity`. Metrics are recorded.
 
 ---
 
-## 3. Project Folder Structure
+## 3. Feature overview
 
-```text
-load-balancer/
-│
-├── load-balancer/                  # Layer 7 Reverse Proxy & Management Service
-│   ├── src/
-│   │   ├── server.js               # Service entry point & graceful shutdown
-│   │   ├── app.js                  # Express setup, security headers, CORS & error handling
-│   │   │
-│   │   ├── config/
-│   │   │   └── servers.js          # Centralized configuration source of truth
-│   │   │
-│   │   ├── controllers/
-│   │   │   ├── dashboardController.js # REST API controllers for dashboard & algorithms
-│   │   │   └── routingController.js   # REST API controller for routing rules & backend groups
-│   │   │
-│   │   ├── core/
-│   │   │   ├── serverPool.js       # In-memory backend server registry, draining state & listeners
-│   │   │   ├── circuitBreaker.js   # Per-backend 3-state (CLOSED/OPEN/HALF_OPEN) circuit breaker
-│   │   │   ├── shutdownManager.js  # Graceful termination, socket tracking & in-flight drain coordinator
-│   │   │   └── roundRobin.js       # Backward-compatible Round Robin adapter
-│   │   │
-│   │   ├── routing/                # Application-Layer Routing & Session Affinity (Step 4)
-│   │   │   ├── routeRuleEngine.js         # Prioritized rule matching (path/header/host) & group resolution
-│   │   │   └── sessionAffinity.js         # HMAC-SHA256 signed sticky cookies & node eligibility validation
-│   │   │
-│   │   ├── strategies/             # Modular Load-Balancing Strategies (Step 1)
-│   │   │   ├── baseStrategy.js                    # Abstract Strategy contract
-│   │   │   ├── roundRobinStrategy.js              # 1. Round Robin
-│   │   │   ├── weightedRoundRobinStrategy.js      # 2. Smooth Weighted Round Robin
-│   │   │   ├── randomStrategy.js                  # 3. Uniform Random
-│   │   │   ├── weightedRandomStrategy.js          # 4. Weighted Random
-│   │   │   ├── leastConnectionsStrategy.js        # 5. Least Connections
-│   │   │   ├── weightedLeastConnectionsStrategy.js# 6. Weighted Least Connections
-│   │   │   ├── ipHashStrategy.js                  # 7. IP Hash (32-bit FNV-1a)
-│   │   │   ├── consistentHashStrategy.js          # 8. Consistent Hashing (Virtual Node Ring)
-│   │   │   └── strategyManager.js                 # Strategy Registry & runtime hot-switcher
-│   │   │
-│   │   ├── proxy/
-│   │   │   └── proxyHandler.js     # Native HTTP reverse proxy, keep-alive pooling & safe retry engine
-│   │   │
-│   │   ├── services/
-│   │   │   ├── healthChecker.js    # Background interval health monitor
-│   │   │   ├── metricsService.js   # Real-time metrics, retry telemetry & capped request logger
-│   │   │   └── loadTestEngine.js   # Controlled concurrent HTTP load generator (Step 2)
-│   │   │
-│   │   ├── middleware/
-│   │   │   ├── auth.js             # API key authentication middleware (401)
-│   │   │   ├── securityHeaders.js  # Global HTTP hardening headers
-│   │   │   ├── cors.js             # CORS middleware for browser frontend
-│   │   │   └── requestLogger.js    # Console request logging middleware
-│   │   │
-│   │   ├── routes/
-│   │   │   ├── proxyRoutes.js      # Forwarding route handler
-│   │   │   └── dashboardRoutes.js  # Management & metrics REST routes
-│   │   │
-│   │   └── utils/
-│   │       ├── pathSecurity.js     # Path normalization & internal route guard
-│   │       ├── ssrfValidator.js    # SSRF protection, numeric IP & allowlist validator
-│   │       └── response.js         # Uniform JSON response utilities
-│   │
-│   ├── .env.example                # Example environment variables
-│   ├── .gitignore
-│   └── package.json
-│
-├── backend-server/                 # Reusable Backend Server Express Application
-│   ├── src/
-│   │   ├── server.js               # CLI argument & env parser, listener
-│   │   └── app.js                  # Reusable app with /health, /api/test, /_simulation
-│   │
-│   ├── .env.example
-│   ├── .gitignore
-│   └── package.json
-│
-├── frontend/                       # Next.js 16 App Router Monitoring Dashboard
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── api/[...path]/      # Next.js BFF proxy injecting server credentials
-│   │   │   │   └── route.ts
-│   │   │   ├── (dashboard)/        # Dashboard route groups (overview, servers, routing, etc.)
-│   │   │   │   ├── routing/        # Step 4 Routing & Session Affinity management page
-│   │   │   │   │   └── page.tsx
-│   │   │   │   └── layout.tsx
-│   │   │   └── layout.tsx
-│   │   ├── components/             # Reusable UI & Recharts visualization components
-│   │   │   ├── routing/            # Step 4 Rule table, group cards, add/edit/delete modals
-│   │   │   └── ...
-│   │   ├── hooks/                  # Polling data synchronization hooks
-│   │   ├── lib/                    # Axios instance & service modules
-│   │   └── types/                  # TypeScript definitions (routing.ts, etc.)
-│   ├── .env.example
-│   ├── .env.local
-│   └── package.json
-│
-├── tests/
-│   ├── routingTest.js              # Step 4 Application-layer routing & sticky sessions suite (10 tests)
-│   ├── reliabilityTest.js          # Step 3 Reliability & fault tolerance unit suite (11 tests)
-│   ├── strategyTest.js             # Step 1 Deterministic strategy unit tests (12 tests)
-│   ├── loadTestEngineTest.js       # Step 2 Load testing engine unit suite (9 tests)
-│   ├── integrationTest.js          # Complete 17-test automated integration suite
-│   └── verifyCors.js               # CORS preflight & endpoint verification
-│
-├── docs/
-│   ├── STEP_4_ADVANCED_ROUTING_REPORT.md # Step 4 Routing precedence, sticky sessions & HMAC report
-│   ├── STEP_3_RELIABILITY_REPORT.md# Step 3 Reliability, circuit breaker & fault tolerance report
-│   ├── STEP_2_LOAD_TESTING_REPORT.md# Step 2 Controlled concurrent load testing report
-│   ├── STEP_1_ALGORITHMS_REPORT.md # Step 1 Multi-algorithm load balancing report
-│   ├── STEP_0_SECURITY_HOTFIX_REPORT.md # Step 0 security remediation documentation
-│   └── PROJECT_AUDIT_REPORT.md     # Phases 0-8 full architecture & technical audit
-│
-├── README.md                       # Comprehensive system documentation
-└── package.json                    # Root workspace runner
-```
+| Area | Features |
+|---|---|
+| **Load balancing** | Round robin · smooth weighted round robin · random · weighted random · least connections · weighted least connections · IP hash · consistent hashing (virtual nodes). All switchable at runtime. |
+| **Routing** | Path (exact/prefix), header (exact/prefix/regex) and host rules; priority ordering; backend groups with fallback chains; HMAC-signed sticky sessions with TTL |
+| **Resilience** | Per-backend circuit breakers (5xx-aware); idempotency-aware retries on alternate backends; active health checks; zero-downtime draining; graceful shutdown; keep-alive pooling |
+| **Operations** | Live metrics and per-server distribution; request log with filters; built-in concurrent load tester (p50/p95/p99); failure/latency simulation per backend |
+| **Security** | SSRF-validated server registration; internal-path sandboxing; timing-safe admin API key; security headers; admin secrets kept server-side via the BFF |
+| **Shop API** | JWT auth with rotating refresh tokens; RBAC; users, categories, products, reviews, orders; search/filter/sort/paginate; v1/v2 API versioning; image uploads; OpenAPI 3.1 + Swagger UI |
+| **Data** | Postgres 17, Prisma 7 migrations, deterministic seed data, transactional stock reservation (no overselling) |
+| **Dashboard** | Overview KPIs, server fleet control, routing rule editor, algorithm switcher, load-testing console, analytics charts, request log |
+| **Delivery** | Multi-stage Docker images (non-root, health checks), compose stack with health-gated startup, compose watch, smoke test |
+| **Quality** | 43 load-balancer unit tests, 17 end-to-end integration tests, 38 API tests, ESLint/TypeScript clean |
 
 ---
 
-## 4. Technology Stack
+## 4. Load balancer in depth
 
-- **Runtime**: Node.js (v20+ / v22 LTS tested)
-- **Backend Framework**: Express.js (`^5.1.0`)
-- **Frontend Framework**: Next.js 16 (App Router, Turbopack, React 19)
-- **Language**: TypeScript (Frontend), JavaScript ES Modules (Backend)
-- **HTTP Proxy**: Native Node.js `node:http` client streaming (`req.pipe(proxyReq)` / `backendRes.pipe(res)`)
-- **Security & Crypto**: Native `node:crypto` (constant-time token comparison, SHA-256, UUIDv4), `node:net`, `node:dns`
-- **Styling & Icons**: Tailwind CSS v4, Lucide React
-- **Visualizations**: Recharts
-- **Storage**: In-memory JavaScript data structures (zero external database dependencies)
+Plain Node.js (`node:http`) plus Express for routing the management API. No proxy libraries.
 
----
+### Algorithms (`load-balancer/src/strategies`)
 
-## 5. Prerequisites
+| Id | Behaviour |
+|---|---|
+| `round-robin` | Sequential rotation |
+| `weighted-round-robin` | Nginx-style *smooth* weighting (interleaves rather than bursts) |
+| `random` / `weighted-random` | Uniform, or cumulative-weight probability |
+| `least-connections` | Fewest in-flight requests; round-robin tie-break |
+| `weighted-least-connections` | Lowest `active / weight` |
+| `ip-hash` | FNV-1a hash of the client IP (stateless affinity) |
+| `consistent-hash` | Hash ring with virtual nodes; minimal remapping when servers change |
 
-- [Node.js](https://nodejs.org/) version 20.0.0 or higher
-- [npm](https://www.npmjs.com/) version 9.0.0 or higher
-- PowerShell (Windows) or any standard shell
+Switch with `PUT /api/dashboard/algorithm {"algorithm":"least-connections"}` or from the dashboard. Strategies drop their caches automatically when the pool changes.
 
----
+### Routing rules & backend groups (`load-balancer/src/routing`)
 
-## 6. Installation & Quick Start
+Seeded defaults (editable at runtime):
 
-### 1. Install Dependencies
-```powershell
-# From project root:
-npm install
-cd backend-server && npm install && cd ..
-cd load-balancer && npm install && cd ..
-cd frontend && npm install && cd ..
-```
-
-### 2. Configure Environment Variables
-Copy example environment files:
-```powershell
-cp load-balancer/.env.example load-balancer/.env
-cp frontend/.env.example frontend/.env.local
-```
-
-### 3. Run the Backend Fleet
-In separate terminal windows:
-```powershell
-# Terminal 1: Backend Server 1 (Port 8001)
-npm run start:backend:1
-
-# Terminal 2: Backend Server 2 (Port 8002)
-npm run start:backend:2
-
-# Terminal 3: Backend Server 3 (Port 8003)
-npm run start:backend:3
-```
-
-### 4. Run the Load Balancer
-```powershell
-# Terminal 4: Load Balancer (Port 9000)
-npm run start:lb
-```
-
-### 5. Run the Monitoring Dashboard
-```powershell
-# Terminal 5: Next.js Frontend (Port 3000)
-cd frontend
-npm run dev
-```
-
-Visit [`http://localhost:3000`](http://localhost:3000) to open the monitoring dashboard.
-
----
-
-## 7. Environment Variables Reference
-
-### Load Balancer (`load-balancer/.env`)
-| Variable | Default Value | Description |
-|---|---|---|
-| `PORT` | `9000` | HTTP listening port for Load Balancer |
-| `ADMIN_API_KEY` | *(Ephemeral random key)* | Secret key for administrative mutations (`POST`, `PUT`, `DELETE`) |
-| `ALLOWED_BACKEND_HOSTS` | `localhost,127.0.0.1,::1` | Comma-delimited allowlist of valid backend hosts (SSRF mitigation) |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Permitted browser origins |
-| `HEALTH_CHECK_INTERVAL_MS` | `5000` | Heartbeat probe frequency |
-| `HEALTH_CHECK_TIMEOUT_MS` | `2000` | Heartbeat request timeout |
-| `PROXY_TIMEOUT_MS` | `10000` | Hard gateway timeout for streaming requests |
-| `REQUEST_HISTORY_LIMIT` | `100` | Capped in-memory ring buffer for recent requests |
-| `BACKEND_SERVERS` | `server-1:localhost:8001,...` | Initial bootstrap server nodes |
-
-### Frontend (`frontend/.env.local`)
-| Variable | Default Value | Scope | Description |
+| Priority | Rule | Target group | Servers |
 |---|---|---|---|
-| `LOAD_BALANCER_URL` | `http://localhost:9000/api` | Server Only | Target URL for Next.js BFF proxy |
-| `ADMIN_API_KEY` | `test-admin-key` | Server Only | Injected into upstream administrative requests by BFF |
-| `NEXT_PUBLIC_API_BASE_URL` | `/api` | Client & Server | Relative API path ensuring browser traffic routes through BFF |
+| 5 | Header `x-version: v2` | `special` | server-3 |
+| 10 | Path prefix `/api/users` (sticky sessions on) | `users` | server-1, server-2 |
+| 20 | Path prefix `/api/products` | `products` | server-2, server-3 |
+| 40 | Host `api.internal.local` | `users` | server-1, server-2 |
+| — | Everything else | `default` | all servers |
+
+- Groups fall back to `default` when none of their members are eligible.
+- `GET /api/dashboard/backend-groups` reports `missingServerIds` for members that aren't registered.
+
+### Reliability
+
+- **Circuit breaker:** CLOSED → OPEN after 5 consecutive failures (connection errors or upstream 5xx) → HALF_OPEN after 10 s, which allows one probe request → CLOSED after 2 successful probes.
+  - Eligibility checks have no side effects; a probe slot is claimed only when a request is actually sent.
+- **Retries:** at most 2, only on another eligible backend, and only when safe. Connection-refused failures are retried for any method; failures after the connection opened are retried only for idempotent methods; nothing is retried once response headers have been sent.
+- **Health checks:** `GET /health` on every backend at a fixed interval. Unhealthy servers leave rotation and rejoin when they recover.
+- **Draining:** a draining server takes no new requests while in-flight ones finish. `drainFirst` removal deletes the server once it is idle.
+- **Graceful shutdown:** on SIGTERM, new traffic gets 503, in-flight requests drain (10 s deadline), then remaining sockets are closed.
+
+### Management API (`/api/dashboard`)
+
+`GET` endpoints are open. Mutations require `x-api-key: <ADMIN_API_KEY>` (or `Authorization: Bearer`).
+
+| Method & path | Purpose |
+|---|---|
+| `GET /overview`, `/servers`, `/metrics`, `/requests?page&limit&method&status&serverId&search` | Telemetry |
+| `POST /servers`, `PUT /servers/:id`, `DELETE /servers/:id?drainFirst=true` | Fleet management (SSRF-validated) |
+| `POST /servers/:id/enable\|disable\|drain\|undrain\|circuit-breaker/reset` | Server state |
+| `GET\|POST /servers/:id/simulation` | Inject latency or failures into a backend |
+| `GET\|PUT /algorithm` | Read or switch the strategy |
+| `GET\|POST /routes`, `PUT\|DELETE /routes/:id`, `POST /routes/reorder` | Routing rules |
+| `GET\|POST /backend-groups`, `PUT\|DELETE /backend-groups/:name` | Backend groups |
+| `GET\|POST /load-tests`, `GET /load-tests/active`, `GET /load-tests/:id`, `POST /load-tests/:id/stop` | Load testing |
 
 ---
 
-## 8. Dashboard REST API Endpoints
+## 5. Shop API (backend)
 
-| Method | Endpoint | Classification | Required Auth | Purpose |
-|---|---|---|---|---|
-| `GET` | `/api/dashboard/overview` | Telemetry | None | System status, active algorithm, active nodes, totals, avg latency |
-| `GET` | `/api/dashboard/servers` | Telemetry | None | Fleet list with live health, counters, weights, simulation state |
-| `GET` | `/api/dashboard/metrics` | Telemetry | None | Performance latency stats & per-server distribution |
-| `GET` | `/api/dashboard/requests` | Telemetry | None | Paginated request history (`?page=1&limit=20`) |
-| `GET` | `/api/dashboard/algorithm` | Telemetry | None | Active algorithm & supported algorithms specification |
-| `GET` | `/api/dashboard/routes` | Configuration | None | List configured routing rules & backend group overview |
-| `GET` | `/api/dashboard/routes/:id` | Configuration | None | Retrieve specific routing rule details |
-| `GET` | `/api/dashboard/backend-groups` | Configuration | None | List logical backend groups and server mappings |
-| `GET` | `/api/dashboard/load-tests` | Telemetry | None | Historical load test run summaries |
-| `GET` | `/api/dashboard/load-tests/:id` | Telemetry | None | Live metrics, progress & percentiles for active/completed test |
-| `GET` | `/api/dashboard/servers/:id/simulation` | Telemetry | None | Read-only behavior simulation state |
-| `POST` | `/api/dashboard/routes` | **Administrative** | **Admin API Key** | Create new path, header, or host routing rule |
-| `PUT` | `/api/dashboard/routes/:id` | **Administrative** | **Admin API Key** | Update rule criteria, target group, or affinity |
-| `DELETE` | `/api/dashboard/routes/:id` | **Administrative** | **Admin API Key** | Delete routing rule |
-| `POST` | `/api/dashboard/routes/reorder` | **Administrative** | **Admin API Key** | Atomically reorder rule priority sequence |
-| `POST` | `/api/dashboard/backend-groups` | **Administrative** | **Admin API Key** | Create new target backend group |
-| `PUT` | `/api/dashboard/backend-groups/:name` | **Administrative** | **Admin API Key** | Update backend group servers and fallback chain |
-| `DELETE` | `/api/dashboard/backend-groups/:name` | **Administrative** | **Admin API Key** | Delete custom backend group (protected from default) |
-| `POST` | `/api/dashboard/load-tests` | **Administrative** | **Admin API Key** | Initiate controlled concurrent load test benchmark |
-| `POST` | `/api/dashboard/load-tests/:id/stop` | **Administrative** | **Admin API Key** | Immediately halt running load test |
-| `POST` | `/api/dashboard/algorithm` | **Administrative** | **Admin API Key** | Runtime switch load-balancing algorithm (zero-downtime) |
-| `POST` | `/api/dashboard/servers` | **Administrative** | **Admin API Key** | Dynamically register new server with SSRF checks |
-| `PUT` | `/api/dashboard/servers/:id` | **Administrative** | **Admin API Key** | Update server host/port/weight/state with SSRF checks |
-| `DELETE` | `/api/dashboard/servers/:id` | **Administrative** | **Admin API Key** | Remove server (guarded against active requests) |
-| `POST` | `/api/dashboard/servers/:id/enable` | **Administrative** | **Admin API Key** | Manually enable backend server in rotation |
-| `POST` | `/api/dashboard/servers/:id/disable` | **Administrative** | **Admin API Key** | Manually disable backend server from rotation |
-| `POST` | `/api/dashboard/servers/:id/simulation` | **Administrative** | **Admin API Key** | Configure delay, failure simulation, or recovery |
+TypeScript · Express 5 · Prisma 7 / Postgres · Zod · JWT · pino · Vitest. Full interactive docs are at **`/docs`**; the raw spec is at `/openapi.json`.
+
+### Endpoints
+
+| Area | Endpoints |
+|---|---|
+| System | `GET /health` (liveness) · `GET /ready` (DB check) · `GET /api/system/info` · `ALL /api/test` (echo) |
+| Auth | `POST /api/auth/register` · `login` · `refresh` · `logout` · `GET /api/auth/me` |
+| Users | `GET\|PATCH /api/users/me` · `GET /api/users` (admin) · `GET /api/users/:id` · `PATCH /api/users/:id/role` (admin) · `DELETE /api/users/:id` (admin) · `GET /api/users/:id/orders` |
+| Catalogue | `GET /api/categories[/:slug]` · `GET /api/products` · `GET /api/products/:idOrSlug` · `POST\|PATCH\|DELETE /api/products[/:id]` (admin) · `POST /api/products/:id/image` (admin, multipart) |
+| Reviews | `GET\|POST /api/products/:id/reviews` |
+| Catalogue v2 | `GET /api/v2/products` or any `/api/products` request with `x-version: v2` (cursor pagination, money object, availability enum) |
+| Orders | `POST /api/orders` · `GET /api/orders` · `GET /api/orders/:id` · `PATCH /api/orders/:id/status` |
+
+**Product query parameters:** `q`, `category`, `minPrice`, `maxPrice`, `inStock`, `sort=newest|price_asc|price_desc|rating|name`, `page`, `limit`.
+
+### Design notes
+
+- **Response envelope:** `{ success: true, data, meta? }`. Errors use `{ success: false, error: { code, message, details? } }`, with codes such as `VALIDATION_ERROR`, `INSUFFICIENT_STOCK`, `INVALID_TRANSITION` and `DATABASE_UNAVAILABLE`.
+- **Orders:** placed in one transaction. Each line reserves stock with a *conditional* decrement (`stock >= qty`), so concurrent buyers can never oversell. If any line lacks stock, the whole order rolls back.
+- **Order lifecycle:** `PENDING → PAID → SHIPPED → DELIVERED`; `PENDING|PAID → CANCELLED` restocks. Customers can only cancel their own pending orders.
+- **Auth:** HS256 access tokens (15 min). Refresh tokens are random, stored only as SHA-256 hashes, rotated on every use, and revoked on logout. Login gives the same error for unknown emails and wrong passwords.
+- **Replica-friendly:**
+  - Every response carries `x-served-by`.
+  - Uploads go to a shared volume.
+  - The database client is lazy, so `/health` and the failure simulation keep working even when Postgres is down; data endpoints then return 503.
+- The **failure/latency simulation** (`/_simulation`) is internal. The load balancer blocks it from the public internet.
 
 ---
 
-## 9. Security Defenses & Remediations (Step 0)
+## 6. Dashboard (frontend)
 
-1. **Internal Endpoint Sandboxing (`pathSecurity.js`)**:
-   - The catch-all proxy blocks any request targeting `/_*` (such as `/_simulation`) with HTTP 403 Forbidden.
-   - Prevents path traversal (`/api/../_simulation`), URL-encoding (`/%5fsimulation`), and double-slashes (`//_simulation`).
-2. **SSRF Protection (`ssrfValidator.js`)**:
-   - Blocks URL protocol schemes, malformed delimiters, and link-local / cloud metadata ranges (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`, `fe80::/10`).
-   - Uses numeric octet boundaries and validates DNS resolved IPs against allowlists.
-3. **Administrative Authentication (`auth.js`)**:
-   - Requires `ADMIN_API_KEY` on all mutating routes via `x-api-key`, `Authorization: Bearer <key>`, or cookie.
-   - Compares hashes using `crypto.timingSafeEqual()` to prevent timing attacks.
-4. **Backend-for-Frontend (BFF)**:
-   - Next.js Route Handler injects `ADMIN_API_KEY` on the server side.
-   - Secrets are excluded from `NEXT_PUBLIC_*` environment variables, URLs, and client bundles.
-5. **Security Headers & Payload Limits**:
-   - Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
-   - Bounded JSON payload limit: 1MB.
-   - Hop-by-hop and sensitive headers (`x-api-key`) are stripped from reverse proxy streams.
+Next.js 16 (App Router) · React 19 · Tailwind CSS 4 · Recharts.
+
+| Page | What it does |
+|---|---|
+| Overview | KPIs, success rate, circuit and draining alerts, recent activity, test-request button |
+| Servers | Add, edit or remove backends; enable, disable, drain; reset circuits; simulate latency or failures |
+| Routing | Rule table with priorities, add/edit/delete/reorder, backend groups |
+| Algorithms | Strategy catalogue and live hot-switching |
+| Load Testing | Configure and run concurrent load tests; live progress; p50/p95/p99; history |
+| Analytics | Throughput and latency time series, distribution, per-server comparison |
+| Requests Log | Paginated, filterable request history with detail view |
+
+The browser talks only to the Next.js **BFF** (`/api/*`). The BFF adds the admin key on the server, so it never reaches the client bundle. The header and sidebar show live load-balancer status, algorithm and backend count.
 
 ---
 
-## 10. Automated Test Suites
+## 7. Configuration
 
-The test suite validates application-layer routing & sticky sessions, reliability & fault tolerance, algorithm mathematical correctness, load-generator execution, and full end-to-end system resilience:
-```powershell
-# Run full suite (Routing Unit + Reliability Unit + Strategy Unit + Load Engine Unit + System Integration):
-npm test
+Root `.env` (used by Compose; see `.env.example`):
 
-# Or run components separately:
-npm run test:routing     # Step 4 Application-layer routing & sticky sessions (10 tests)
-npm run test:reliability # Step 3 Reliability & fault tolerance unit tests (11 tests)
-npm run test:unit        # Step 1 Deterministic strategy unit tests (12 tests)
-npm run test:load        # Step 2 Load test engine unit tests (9 tests)
-npm run test:integration # End-to-end network integration suite (17 tests)
+| Variable | Purpose |
+|---|---|
+| `ADMIN_API_KEY` | Required. Protects load-balancer mutations; the BFF uses it server-side. |
+| `AFFINITY_SECRET` | HMAC secret for sticky-session cookies. Falls back to `ADMIN_API_KEY`. |
+| `JWT_SECRET` | Required. Signs Shop API access tokens. |
+| `POSTGRES_PASSWORD`, `POSTGRES_PORT` | Database credentials and published host port (default 5433) |
+| `LB_PORT`, `FRONTEND_PORT` | Published host ports (defaults 9000 and 3000) |
+
+<details>
+<summary>Load balancer tuning variables</summary>
+
+| Variable | Default |
+|---|---|
+| `BACKEND_SERVERS` | `server-1:localhost:8001,...` (format `id:host:port`) |
+| `ALLOWED_BACKEND_HOSTS` | `localhost,127.0.0.1,::1` |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` |
+| `HEALTH_CHECK_INTERVAL_MS` / `HEALTH_CHECK_TIMEOUT_MS` | `5000` / `2000` |
+| `PROXY_TIMEOUT_MS`, `PROXY_MAX_RETRIES` | `10000`, `2` |
+| `CB_FAILURE_THRESHOLD`, `CB_OPEN_DURATION_MS`, `CB_RECOVERY_SUCCESS_THRESHOLD`, `CB_COUNT_5XX` | `5`, `10000`, `2`, `true` |
+| `REQUEST_HISTORY_LIMIT` | `100` |
+| `LOAD_TEST_MAX_REQUESTS`, `LOAD_TEST_MAX_CONCURRENCY` | `100000`, `500` |
+| `SHUTDOWN_DEADLINE_MS` | `10000` |
+
+</details>
+
+<details>
+<summary>Backend variables</summary>
+
+| Variable | Default |
+|---|---|
+| `PORT`, `SERVER_ID` (or `--port`, `--id`) | `8001`, `server-<port>` |
+| `DATABASE_URL` | unset → data endpoints return 503 |
+| `JWT_SECRET` | dev default; **required** in production |
+| `JWT_ACCESS_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` | `900`, `7` |
+| `UPLOAD_DIR`, `LOG_LEVEL`, `RESPONSE_DELAY` | `uploads`, `info`, `0` |
+
+</details>
+
+---
+
+## 8. Testing
+
+| Suite | Command | Covers |
+|---|---|---|
+| LB unit tests (43) | `npm run test:unit-all` | Strategies, routing and affinity, circuit breaker (including a regression test for a stuck HALF_OPEN breaker), retries, draining, shutdown, load engine |
+| Integration (17) | `npm run test:integration` | Spawns 3 backends and the LB: distribution, failover, recovery, proxying, security hardening, algorithm switching, load tests, retries, routing, sticky sessions |
+| Shop API (38) | `npm run test:backend` | Auth, RBAC, catalogue filters, v2 versioning, uploads, reviews, transactional and concurrent orders, order state machine. Needs Postgres on `localhost:5433` (`docker compose up -d postgres`). |
+| Compose smoke | `npm run docker:smoke` | Against the running stack: BFF, rotation, stop and recover a backend |
+| Frontend | `cd frontend && npx eslint src && npx tsc --noEmit` | Lint and types |
+
+The integration suite uses ports 8001–8003 and 9000. It refuses to start if they are busy (stop the compose load balancer first). It only ever kills processes it started itself.
+
+---
+
+## 9. Local development without Docker
+
+```bash
+docker compose up -d postgres                  # database only
+cd backend-server && npm ci && npm run db:migrate && npm run db:seed
+npm run build && npm run start:1               # repeat with start:2 / start:3 in other terminals
+cd ../load-balancer && npm ci && ADMIN_API_KEY=dev-key npm start          # bash
+#   PowerShell: $env:ADMIN_API_KEY="dev-key"; npm start
+cd ../frontend && npm ci && npm run dev        # set ADMIN_API_KEY=dev-key in frontend/.env.local
 ```
 
-### 10.1 Application Routing & Session Affinity Unit Tests (`tests/routingTest.js` - 10/10 Passing)
-- **Test 1**: Path Matching exact and safe boundary prefix evaluation (`/api/users` matches `/api/users/profile`, rejects `/api/users-evil`).
-- **Test 2**: Header Matching case-insensitivity, prefix, and regex support.
-- **Test 3**: Host Matching domain evaluation with automatic port stripping (`api.example.com:9000` -> `api.example.com`).
-- **Test 4**: Priority Ordering guarantees first matching rule in ascending priority order (#1 highest) takes precedence.
-- **Test 5**: Fallback guarantees unmatched requests route deterministically to the `default` backend group.
-- **Test 6**: Session Affinity generates cryptographically secure HMAC-SHA256 signed `LB_AFFINITY` cookies and routes consistently.
-- **Test 7**: Session Affinity validates signatures in constant-time and rejects tampered or expired cookies.
-- **Test 8**: Session Affinity fallback gracefully selects an alternate healthy node when the assigned backend becomes unhealthy or disabled, issuing a fresh cookie with zero dropped requests.
-- **Test 9**: Security and validation reject malformed rules, missing criteria, and path traversal tokens.
-- **Test 10**: Backend Groups management validates group creation, updates, and protected deletion rules.
+---
 
-### 10.2 Reliability & Fault Tolerance Unit Tests (`tests/reliabilityTest.js` - 11/11 Passing)
-- **Test 1**: Circuit Breaker initial state is `CLOSED` and permits normal traffic.
-- **Test 2**: Circuit Breaker transitions `CLOSED -> OPEN` after 5 consecutive failures.
-- **Test 3**: Safe Retry Policy strictly forbids retrying once response headers have begun sending (`headersSent === true`).
-- **Test 4**: Safe Retry Policy permits retrying pre-connect failures (`!connected`) across all HTTP verbs including `POST`.
-- **Test 5**: Safe Retry Policy permits retrying in-flight transmission failures for idempotent methods (`GET`), but forbids `POST`.
-- **Test 6**: Server Draining immediately excludes node from receiving new traffic.
-- **Test 7**: Server Draining allows active in-flight requests to complete before deferred removal (`drainFirst: true`).
-- **Test 8**: Circuit Breaker cool-down period transitions `OPEN -> HALF_OPEN` and resets to `CLOSED` after 2 consecutive recovery successes.
-- **Test 9**: Circuit Breaker immediately re-trips `HALF_OPEN -> OPEN` upon any probe failure.
-- **Test 10**: Graceful Shutdown drains in-flight requests cleanly within deadline and terminates lingering sockets.
-- **Test 11**: Algorithm compatibility: Draining and `OPEN` circuit servers are strictly excluded across all 8 load balancing algorithms.
+## 10. Project structure
 
-### 10.3 Deterministic Strategy Unit Tests (`tests/strategyTest.js` - 12/12 Passing)
-- **Test 1**: Round Robin deterministic sequential modulo distribution.
-- **Test 2**: Round Robin empty pool handling (`null`).
-- **Test 3**: Weighted Round Robin exact ratio & smooth interleaving (Weights 4:2:1 produces A, B, A, C, A, B, A).
-- **Test 4**: Weighted Round Robin dynamic weight update readjustment.
-- **Test 5**: Random selection validity within eligible pool.
-- **Test 6**: Weighted Random probabilistic convergence matching weight ratios (1:3:6).
-- **Test 7**: Least Connections lowest concurrency selection with Round Robin tie-breaking.
-- **Test 8**: Weighted Least Connections lowest active/weight ratio via cross-multiplication.
-- **Test 9**: IP Hash deterministic 32-bit FNV-1a client IP routing & IPv4-mapped IPv6 normalization.
-- **Test 10**: Consistent Hashing minimal redistribution on virtual node ring upon backend addition.
-- **Test 11**: Unhealthy and disabled server exclusion across all 8 algorithms.
-- **Test 12**: Strategy Manager runtime switching, listing, and unsupported algorithm rejection.
-
-### 10.4 Load Test Engine Unit Tests (`tests/loadTestEngineTest.js` - 9/9 Passing)
-- **Test 1**: 10 Requests execution & baseline metrics aggregation.
-- **Test 2**: 100 Requests concurrent execution & backend distribution tracking.
-- **Test 3**: Rejection of invalid request volumes (0, negative, NaN, >100,000).
-- **Test 4**: Rejection of invalid concurrency (0, >500), bad HTTP methods, and internal target paths.
-- **Test 5**: Stop & cancellation behavior (immediate worker halt, remaining request tracking, "stopped" status).
-- **Test 6**: Request socket timeout detection and error breakdown recording.
-- **Test 7**: Backend failure resilience (500 errors captured in status distribution without crashing generator).
-- **Test 8**: Single-active-test lock (409 Conflict protection against overlapping executions).
-- **Test 9**: Memory bounds verification (constant ~40KB histogram and exact p50/p95/p99 derivation).
-
-### 10.5 System Integration Test Suite (`tests/integrationTest.js` - 17/17 Passing)
-- **Test 1**: Backend startup & direct `/health` contract (8001, 8002, 8003).
-- **Test 2**: Load Balancer startup on port 9000 & CORS preflight validation.
-- **Test 3**: Deterministic Round Robin sequential request distribution.
-- **Test 4**: Automatic unhealthy server exclusion upon node failure.
-- **Test 5**: Automatic node recovery and pool re-entry upon revival.
-- **Test 6**: Manual server disable via authenticated management API.
-- **Test 7**: Manual server enable via authenticated management API.
-- **Test 8**: Reverse proxy streaming for all HTTP verbs (GET, POST, PUT, DELETE), headers, and status codes.
-- **Test 9**: Error handling (400 Bad Request, 404 Not Found, 503 No Backends, 504 Gateway Timeout).
-- **Test 10**: Telemetry polling isolation, pagination bounds, and server-side filtering.
-- **Test 11**: Dynamic server pool management (Add 201, DupId 409, DupPort 409, BadPort 400, Update 200, Delete 200).
-- **Test 12**: Server behavior simulation (artificial delays, simulated failure detection, and automatic recovery).
-- **Test 13**: Security Hotfix Suite (Path traversal, encoded `/_*`, SSRF, API auth, public proxy preservation).
-- **Test 14**: Multi-Algorithm Engine & Runtime Switching (`GET/POST /algorithm`, auth 401, validation 400, live hot-switching to WRR, IP Hash consistency, Consistent Hashing).
-- **Test 15**: Controlled Concurrent Load Testing Engine (`POST /load-tests` auth 401, validation 400, 20 requests execution 201, overlapping lock 409, cancellation stop 200, history log 200).
-- **Test 16**: Reliability & Fault Tolerance Integration (Auth protection on `/drain`, `/undrain`, `/circuit-breaker/reset`, draining traffic exclusion, safe retry on dead server with `x-retry-count: 1`, overview retry metrics tracking, circuit breaker manual reset API).
-- **Test 17**: Advanced HTTP Routing & Session Affinity (Auth protection on `/routes` & `/backend-groups`, path-based routing `/api/users` -> `users` group, header-based routing `x-tenant-tier: enterprise` -> `special` group, cryptographic HMAC-SHA256 sticky session persistence, tampering rejection guard, and disabled backend zero-downtime fallback).
+```text
+.
+├── docker-compose.yml          # full stack: postgres, migrate job, 3 backends, LB, dashboard
+├── .env.example
+├── load-balancer/              # L7 proxy + management API (Node.js, ESM)
+│   └── src/
+│       ├── proxy/              # streaming reverse proxy, retries, breaker feedback
+│       ├── strategies/         # 8 algorithms + strategy manager
+│       ├── routing/            # rule engine, backend groups, HMAC session affinity
+│       ├── core/               # server pool, circuit breaker, shutdown manager
+│       ├── services/           # health checker, metrics, load-test engine
+│       ├── controllers/ routes/ middleware/ utils/   # API, auth, CORS, SSRF, path guard
+│       └── config/servers.js   # all tunables from env
+├── backend-server/             # Shop API (TypeScript)
+│   ├── prisma/                 # schema + migrations
+│   ├── src/
+│   │   ├── modules/            # auth, users, categories, products (+reviews, v2), orders, system
+│   │   ├── middleware/         # auth guards, simulation, request context, error handler
+│   │   ├── lib/                # prisma, logger, tokens, http helpers, zod
+│   │   ├── docs/openapi.ts     # OpenAPI 3.1 from Zod schemas
+│   │   └── db/seed.ts
+│   └── tests/                  # Vitest + Supertest
+├── frontend/                   # Next.js dashboard + BFF (src/app/api/[...path])
+├── tests/                      # LB unit + end-to-end integration tests
+├── scripts/compose-smoke.mjs
+├── infra/postgres/init.sql     # creates the test database
+└── docs/                       # audit, execution plan and phase reports
+```
 
 ---
 
-## 11. Learning & Audit Reports
+## 11. Roadmap & status
 
-- [`docs/STEP_4_ADVANCED_ROUTING_REPORT.md`](docs/STEP_4_ADVANCED_ROUTING_REPORT.md): Application-layer routing decision engine, path/header/host matching, HMAC-SHA256 cookie security architecture, timing-safe verification, fallback lifecycle, and trade-offs.
-- [`docs/STEP_3_RELIABILITY_REPORT.md`](docs/STEP_3_RELIABILITY_REPORT.md): Circuit breaker state machines, safe retry decision policies, server draining lifecycle, graceful shutdown orchestration, and connection pooling.
-- [`docs/STEP_2_LOAD_TESTING_REPORT.md`](docs/STEP_2_LOAD_TESTING_REPORT.md): Concurrency model, worker loop scheduling, why browser-side generation is unsuitable, latency percentiles derivation, and load-generator limitations.
-- [`docs/STEP_1_ALGORITHMS_REPORT.md`](docs/STEP_1_ALGORITHMS_REPORT.md): Comprehensive mechanics, trade-offs, time/space complexity analysis, and workload fit for all 8 algorithms.
-- [`docs/STEP_0_SECURITY_HOTFIX_REPORT.md`](docs/STEP_0_SECURITY_HOTFIX_REPORT.md): Technical report on security vulnerability remediations and authentication.
-- [`docs/PROJECT_AUDIT_REPORT.md`](docs/PROJECT_AUDIT_REPORT.md): Initial comprehensive architecture audit report across Phases 0–8.
+The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXECUTION_PLAN.md`](docs/AUDIT_AND_EXECUTION_PLAN.md).
 
----
+| Phase | Scope | Status |
+|---|---|---|
+| Steps 0–4 | Proxy, algorithms, load testing, reliability, routing, security, dashboard | ✅ Done |
+| 0 | Baseline fixes: circuit-breaker probe leak, 5xx-aware breaker, dynamic metrics, live status in the UI, lint, portable tests | ✅ Done |
+| 1 | Docker images, compose stack, health-gated startup, smoke test | ✅ Done |
+| 2 | TypeScript Shop API, Postgres/Prisma, auth, orders, OpenAPI, 38 API tests | ✅ Done |
+| 3 | Redis: response caching (`X-Cache`), rate limiting at the LB, shared state, events | ⏳ Next |
+| 4 | WebSocket/SSE proxying, streaming endpoints, canary weights | Planned |
+| 5 | Persistent control plane, admin audit log, SSE dashboard feed, health thresholds | Planned |
+| 6 | Dashboard redesign: design system, live topology view, chaos panel | Planned |
+| 7 | Observability: Prometheus, Grafana, structured logs, tracing, k6 benchmarks | Planned |
+| 8 | Dashboard auth/RBAC, CI pipeline, final docs | Planned |
 
-## 12. Known Limitations & Roadmap
+### Known limitations (tracked in the plan)
 
-- **Distributed State Synchronization**: In-memory circuit breaker and draining states are maintained per Node.js process. In a multi-instance or clustered deployment, states can be backed by Redis or an etcd cluster.
-- **Real-Time Streaming**: Upgrade 3-second polling to Server-Sent Events (SSE) or WebSockets.
-- **TLS/HTTPS Termination**: Operates as an HTTP/1.1 Layer 7 balancer; SSL termination should precede the balancer in public internet deployments.
-
----
-*Documentation updated following completion of Step 4 Advanced HTTP Routing and Session Affinity.*
+- **No dashboard login yet:** anyone who can open the dashboard has admin rights through the BFF. Run it locally only until Phase 8.
+- **Load-balancer state is in memory:** rules, server changes, metrics and test history reset on restart (Phase 5).
+- **HTTP/1.1 request/response only:** WebSocket upgrades are not proxied yet (Phase 4).
