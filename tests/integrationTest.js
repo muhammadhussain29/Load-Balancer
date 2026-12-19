@@ -8,48 +8,55 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ADMIN_API_KEY = "test-admin-key";
 const ADMIN_HEADERS = { "x-api-key": ADMIN_API_KEY };
 
-// Clean up any lingering processes on test ports before/after runs
-function cleanPorts(ports = [8001, 8002, 8003, 9000]) {
-  try {
-    const output = execSync(
-      `powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort ${ports.join(",")} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique"`,
-      { encoding: "utf8" }
-    );
-    const pids = output
-      .split(/\r?\n/)
-      .map((p) => p.trim())
-      .filter((p) => p && !isNaN(p) && p !== "0" && p !== String(process.pid));
-    for (const pid of pids) {
-      try {
-        // Also check if there's a parent watcher (like node --watch)
-        const parentId = execSync(
-          `powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \\"ProcessId = ${pid}\\").ParentProcessId"`,
-          { encoding: "utf8" }
-        ).trim();
-        if (parentId && !isNaN(parentId) && parentId !== "0" && parentId !== String(process.pid)) {
-          try {
-            execSync(`taskkill /pid ${parentId} /f /t`, { stdio: "ignore" });
-          } catch {}
-        }
-      } catch {}
-      try {
-        execSync(`taskkill /pid ${pid} /f /t`, { stdio: "ignore" });
-      } catch {}
-    }
-  } catch {}
+import net from "node:net";
+
+const TEST_PORTS = [8001, 8002, 8003, 9000];
+
+// Cross-platform guard: fail fast if a test port is already taken instead of
+// killing unknown processes (e.g. a running docker compose stack).
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => srv.close(() => resolve(true)));
+    srv.listen(port, "127.0.0.1");
+  });
 }
 
-// Robust process killer on Windows
+async function assertPortsFree(ports = TEST_PORTS) {
+  const busy = [];
+  for (const port of ports) {
+    if (!(await isPortFree(port))) busy.push(port);
+  }
+  if (busy.length > 0) {
+    throw new Error(
+      `Integration test ports already in use: ${busy.join(", ")}. ` +
+        "Stop the running stack (e.g. `docker compose down`) and retry."
+    );
+  }
+}
+
+// Wait until the given ports are released by processes this suite spawned
+async function waitForPortsFree(ports = TEST_PORTS, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const states = await Promise.all(ports.map(isPortFree));
+    if (states.every(Boolean)) return;
+    await sleep(100);
+  }
+}
+
+// Kill only processes spawned by this suite (and their children on Windows)
 function killProc(proc) {
-  if (!proc || !proc.pid) return;
+  if (!proc || !proc.pid || proc.exitCode !== null) return;
   try {
-    execSync(`taskkill /pid ${proc.pid} /f /t`, { stdio: "ignore" });
-  } catch {
-    try {
+    if (process.platform === "win32") {
+      execSync(`taskkill /pid ${proc.pid} /f /t`, { stdio: "ignore" });
+    } else {
       proc.kill("SIGKILL");
-    } catch {
-      // process already dead
     }
+  } catch {
+    // process already exited
   }
 }
 
@@ -167,9 +174,8 @@ async function runAllTests() {
   }
 
   try {
-    // Ensure test ports are clear before starting
-    cleanPorts();
-    await sleep(500);
+    // Ensure test ports are clear before starting (never kills foreign processes)
+    await assertPortsFree();
 
     // -------------------------------------------------------------
     // Test 1: Backend startup & health endpoints
@@ -1294,21 +1300,18 @@ async function runAllTests() {
     // Temporarily kill backend2 (port 8002)
     killProc(backend2);
     backend2 = null;
-    await sleep(200);
 
-    // Send requests through LB: when round-robin picks server-2, proxy encounters ECONNREFUSED,
-    // safely retries on an alternate eligible server (server-1 or server-3), returns 200 with x-retry-count header!
-    let retryHeaderObserved = false;
-    let allRequestsSucceeded = true;
-    for (let i = 0; i < 6; i++) {
-      const res = await makeRequest("http://localhost:9000/api/test");
-      if (res.statusCode !== 200) {
-        allRequestsSucceeded = false;
-      }
-      if (parseInt(res.headers?.["x-retry-count"] || "0", 10) > 0) {
-        retryHeaderObserved = true;
-      }
-    }
+    // Fire requests immediately and concurrently, before the 1s health checker can mark
+    // server-2 unhealthy (otherwise round-robin simply skips it and no retry is needed).
+    // When server-2 is picked the proxy hits ECONNREFUSED and safely retries on an
+    // alternate backend, returning 200 with an x-retry-count header.
+    const retryResponses = await Promise.all(
+      Array.from({ length: 9 }, () => makeRequest("http://localhost:9000/api/test"))
+    );
+    const allRequestsSucceeded = retryResponses.every((res) => res.statusCode === 200);
+    const retryHeaderObserved = retryResponses.some(
+      (res) => parseInt(res.headers?.["x-retry-count"] || "0", 10) > 0
+    );
     const safeRetryOk = allRequestsSucceeded && retryHeaderObserved;
 
     // Check overview metrics has total_retries recorded
@@ -1479,17 +1482,19 @@ async function runAllTests() {
       );
     } else {
       console.log(` SOME TESTS FAILED: ${results.filter((r) => !r.passed).length} failure(s)`);
+      process.exitCode = 1;
     }
     console.log("=======================================================================\n");
   } catch (err) {
     console.error("Test execution encountered an error:", err);
+    process.exitCode = 1;
   } finally {
     console.log("Cleaning up child processes...");
     killProc(backend1);
     killProc(backend2);
     killProc(backend3);
     killProc(lbProc);
-    cleanPorts();
+    await waitForPortsFree();
     await sleep(500);
   }
 }
