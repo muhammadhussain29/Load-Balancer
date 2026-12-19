@@ -385,7 +385,7 @@ class ServerPool {
         s.healthy &&
         s.enabled &&
         !s.draining &&
-        (!s.circuitBreaker || s.circuitBreaker.allowRequest())
+        (!s.circuitBreaker || s.circuitBreaker.isAvailable())
       );
     });
   }

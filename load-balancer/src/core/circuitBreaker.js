@@ -38,7 +38,36 @@ export class CircuitBreaker {
   }
 
   /**
-   * Evaluates if a request is permitted to proceed to the backend.
+   * Read-only availability check with NO side effects.
+   * Used for eligibility filtering (dashboards, routing-group filtering, retry checks)
+   * so that merely *looking* at a server never consumes a HALF_OPEN probe slot.
+   * @returns {boolean}
+   */
+  isAvailable() {
+    if (this.state === CircuitState.CLOSED) return true;
+    if (this.state === CircuitState.OPEN) {
+      const elapsed = Date.now() - new Date(this.lastStateChange).getTime();
+      return elapsed >= this.openDurationMs;
+    }
+    if (this.state === CircuitState.HALF_OPEN) {
+      return this.activeHalfOpenProbes < this.halfOpenProbeLimit;
+    }
+    return false;
+  }
+
+  /**
+   * Releases a HALF_OPEN probe slot that was acquired via allowRequest() but whose
+   * request never produced an outcome (e.g. client aborted before upstream responded).
+   */
+  releaseProbe() {
+    if (this.state === CircuitState.HALF_OPEN) {
+      this.activeHalfOpenProbes = Math.max(0, this.activeHalfOpenProbes - 1);
+    }
+  }
+
+  /**
+   * Acquires permission to dispatch a request to the backend (HAS side effects).
+   * Call exactly once per real upstream dispatch, then report recordSuccess()/recordFailure().
    * Handles automatic transition from OPEN to HALF_OPEN when openDurationMs expires.
    * @returns {boolean}
    */

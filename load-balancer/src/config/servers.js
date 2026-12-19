@@ -101,7 +101,9 @@ export const config = {
     failureThreshold: parseInt(process.env.CB_FAILURE_THRESHOLD || "5", 10),
     openDurationMs: parseInt(process.env.CB_OPEN_DURATION_MS || "10000", 10),
     halfOpenProbeLimit: parseInt(process.env.CB_HALF_OPEN_PROBE_LIMIT || "1", 10),
-    recoverySuccessThreshold: parseInt(process.env.CB_RECOVERY_SUCCESS_THRESHOLD || "2", 10)
+    recoverySuccessThreshold: parseInt(process.env.CB_RECOVERY_SUCCESS_THRESHOLD || "2", 10),
+    // Treat upstream 5xx responses as circuit-breaker failures (set CB_COUNT_5XX=false to disable)
+    countServerErrors: process.env.CB_COUNT_5XX !== "false"
   },
   retry: {
     maxRetries: parseInt(process.env.PROXY_MAX_RETRIES || "2", 10),

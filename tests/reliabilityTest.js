@@ -334,6 +334,37 @@ test("Algorithm Compatibility: Draining & OPEN circuit servers are excluded by a
   }
 });
 
+// Regression (B1): read-only eligibility checks must never consume HALF_OPEN probe slots
+test("Circuit Breaker: Eligibility filtering is side-effect free (no stuck HALF_OPEN)", async () => {
+  const pool = new ServerPool([
+    { id: "a", host: "localhost", port: 7001 },
+    { id: "b", host: "localhost", port: 7002 }
+  ]);
+  const cb = pool.getServerById("a").circuitBreaker;
+  cb.openDurationMs = 30;
+  cb.trip();
+  await new Promise((r) => setTimeout(r, 50));
+
+  // Simulate dashboard polling / group filtering / retry checks
+  for (let i = 0; i < 10; i++) pool.getEligibleServers();
+
+  const ids = pool.getEligibleServers().map((s) => s.server_id);
+  assert.ok(ids.includes("a"), "Server 'a' must remain eligible for its recovery probe");
+
+  // A real dispatch acquires the single probe slot...
+  assert.strictEqual(cb.allowRequest(), true);
+  assert.strictEqual(cb.isAvailable(), false, "Probe slot is now taken");
+  // ...and releasing it (client aborted) makes the server probe-able again
+  cb.releaseProbe();
+  assert.strictEqual(cb.isAvailable(), true);
+  // Successful probes close the circuit
+  cb.allowRequest();
+  cb.recordSuccess();
+  cb.allowRequest();
+  cb.recordSuccess();
+  assert.strictEqual(cb.getState(), CircuitState.CLOSED);
+});
+
 await Promise.all(testPromises);
 
 console.log("\n=======================================================");

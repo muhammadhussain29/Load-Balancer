@@ -262,6 +262,15 @@ export function handleProxyRequest(req, res) {
     }
 
     attemptedServerIds.add(backend.server_id);
+
+    // Circuit Breaker: acquire dispatch permission exactly once per real upstream attempt.
+    // Eligibility filtering is side-effect free, so a HALF_OPEN slot may have been taken
+    // concurrently; in that case pick another backend without consuming a retry.
+    if (backend.circuitBreaker && !backend.circuitBreaker.allowRequest()) {
+      return dispatchAttempt();
+    }
+    let outcomeRecorded = false;
+
     serverPool.incrementActiveRequests(backend.server_id);
     let activeDecremented = false;
     const decrementActive = () => {
@@ -310,9 +319,17 @@ export function handleProxyRequest(req, res) {
       decrementActive();
       hasResponded = true;
 
-      // Circuit Breaker: Backend responded successfully -> Record success
+      // Circuit Breaker: 5xx upstream responses count as failures (configurable),
+      // everything else counts as a healthy response.
       if (backend.circuitBreaker) {
-        backend.circuitBreaker.recordSuccess();
+        outcomeRecorded = true;
+        const countAsFailure =
+          config.circuitBreaker?.countServerErrors !== false && backendRes.statusCode >= 500;
+        if (countAsFailure) {
+          backend.circuitBreaker.recordFailure();
+        } else {
+          backend.circuitBreaker.recordSuccess();
+        }
       }
 
       const responseHeaders = filterHeaders(backendRes.headers);
@@ -384,14 +401,19 @@ export function handleProxyRequest(req, res) {
       }
     });
 
-    // Handle client abort
-    req.on("aborted", () => {
+    // Handle client abort (client socket closed before we produced a response)
+    const onClientClose = () => {
+      if (res.writableFinished) return;
       clearAttemptTimer();
       decrementActive();
       if (!hasResponded) {
+        if (!outcomeRecorded && backend.circuitBreaker) {
+          backend.circuitBreaker.releaseProbe();
+        }
         proxyReq.destroy();
       }
-    });
+    };
+    res.once("close", onClientClose);
 
     // Handle timeout
     proxyReq.on("timeout", () => {
@@ -406,7 +428,8 @@ export function handleProxyRequest(req, res) {
       if (hasResponded || res.headersSent) return;
 
       // Circuit Breaker: Record failure for this backend instance
-      if (backend.circuitBreaker) {
+      if (backend.circuitBreaker && !outcomeRecorded) {
+        outcomeRecorded = true;
         backend.circuitBreaker.recordFailure();
       }
 
