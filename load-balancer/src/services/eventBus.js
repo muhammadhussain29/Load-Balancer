@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import { config } from "../config/servers.js";
-import { redisClient } from "./redisClient.js";
+import { channelNamespace, redisClient } from "./redisClient.js";
 
-const CHANNEL = `${config.redis.keyPrefix}events`;
+/** Resolved lazily: tests may point the shared client at another database. */
+const channel = () => `${config.redis.keyPrefix}db${channelNamespace(redisClient.url)}:events`;
 const MAX_EVENTS = 200;
 
 /**
@@ -47,7 +48,7 @@ class EventBus {
     this._store(event);
 
     if (redisClient.available) {
-      redisClient.client.publish(CHANNEL, JSON.stringify(event)).catch(() => {});
+      redisClient.client.publish(channel(), JSON.stringify(event)).catch(() => {});
     }
     return event;
   }
@@ -61,8 +62,9 @@ class EventBus {
   async start() {
     if (this.subscribed || !redisClient.subscriber) return;
     this.subscribed = true;
-    redisClient.subscriber.on("message", (channel, raw) => {
-      if (channel !== CHANNEL) return;
+    const subscribed = channel();
+    redisClient.subscriber.on("message", (incoming, raw) => {
+      if (incoming !== subscribed) return;
       try {
         const event = JSON.parse(raw);
         // Our own events were stored locally when emitted
@@ -79,7 +81,7 @@ class EventBus {
         /* ignore malformed messages */
       }
     });
-    await redisClient.subscriber.subscribe(CHANNEL).catch((err) => {
+    await redisClient.subscriber.subscribe(subscribed).catch((err) => {
       console.warn(`[EventBus] subscribe failed: ${err.message}`);
     });
   }

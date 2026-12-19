@@ -11,7 +11,20 @@ import { logger } from "../lib/logger.js";
  * balancer. With Redis, messages go through pub/sub and every replica (including the
  * sender) receives them exactly once; without Redis they are delivered in-process.
  */
-const PREFIX = "nexus:shop:bus:";
+/**
+ * Pub/sub channels ignore the logical database, so the database number from REDIS_URL
+ * is part of every channel name: test runs (DB 1) and the running stack (DB 0) never
+ * see each other's messages even when they share one Redis server.
+ */
+function databaseNamespace(): string {
+  try {
+    const db = new URL(env.REDIS_URL ?? "redis://x/0").pathname.replace("/", "");
+    return /^\d+$/.test(db) ? db : "0";
+  } catch {
+    return "0";
+  }
+}
+const PREFIX = `nexus:shop:bus:db${databaseNamespace()}:`;
 const local = new EventEmitter();
 local.setMaxListeners(0);
 

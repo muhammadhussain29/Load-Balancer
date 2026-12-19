@@ -88,5 +88,21 @@ class RedisClient {
   }
 }
 
+/**
+ * Pub/sub channels are global to a Redis server and ignore the logical database
+ * (SELECT). Channel names therefore include the database number from the URL, so
+ * environments sharing one Redis on different databases (e.g. tests on DB 2 and the
+ * running stack on DB 0) never receive each other's messages.
+ */
+export function channelNamespace(url = config.redis.url) {
+  if (!url) return "0";
+  try {
+    const db = new URL(url).pathname.replace("/", "");
+    return /^\d+$/.test(db) ? db : "0";
+  } catch {
+    return "0";
+  }
+}
+
 export const redisClient = new RedisClient();
 export { RedisClient };

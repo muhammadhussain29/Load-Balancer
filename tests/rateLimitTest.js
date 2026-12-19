@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { RateLimiter } from "../load-balancer/src/services/rateLimiter.js";
 import { EventBus } from "../load-balancer/src/services/eventBus.js";
 import { redisClient } from "../load-balancer/src/services/redisClient.js";
-import { RedisClient } from "../load-balancer/src/services/redisClient.js";
+import { RedisClient, channelNamespace } from "../load-balancer/src/services/redisClient.js";
 
 const results = [];
 async function test(name, fn) {
@@ -60,6 +60,13 @@ await test("event bus keeps newest first, bounds size and filters by type prefix
   assert.equal(bus.list({ limit: 500 }).length, 200);
   assert.equal(bus.list({ limit: 1 })[0].message, "e204");
   assert.ok(bus.list({ type: "server" }).every((e) => e.type === "server.health"));
+});
+
+await test("pub/sub channels are namespaced by Redis database (no cross-environment leaks)", async () => {
+  assert.equal(channelNamespace("redis://redis:6379/0"), "0");
+  assert.equal(channelNamespace("redis://localhost:6380/2"), "2");
+  assert.equal(channelNamespace("redis://localhost:6380"), "0");
+  assert.equal(channelNamespace(null), "0");
 });
 
 // ---- Redis-backed path -------------------------------------------------------
