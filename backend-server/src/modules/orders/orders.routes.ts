@@ -2,6 +2,7 @@ import { Router } from "express";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { forbidden, notFound, pageMeta, sendOk } from "../../lib/http.js";
 import { invalidate } from "../../lib/cache.js";
+import { publishOrderEvent } from "../../realtime/orderEvents.js";
 import { db } from "../../lib/prisma.js";
 import { uuidParam } from "../../lib/zod.js";
 import { isSelfOrAdmin, requireAuth } from "../../middleware/auth.js";
@@ -16,7 +17,16 @@ ordersRouter.post("/", async (req, res) => {
   const { items } = createOrderBody.parse(req.body);
   const order = await placeOrder(req.user!.id, items);
   await invalidate("catalog"); // stock levels changed
-  sendOk(res, toOrder(order), undefined, 201);
+  const dto = toOrder(order);
+  publishOrderEvent({
+    type: "order.created",
+    orderId: dto.id,
+    userId: dto.userId,
+    status: dto.status,
+    total: dto.total,
+    itemCount: dto.itemCount,
+  });
+  sendOk(res, dto, undefined, 201);
 });
 
 ordersRouter.get("/", async (req, res) => {
@@ -51,7 +61,17 @@ ordersRouter.get("/:id", async (req, res) => {
 ordersRouter.patch("/:id/status", async (req, res) => {
   const { id } = uuidParam.parse(req.params);
   const { status } = updateStatusBody.parse(req.body);
-  const order = await changeStatus(id, status, req.user!);
+  const { order, previousStatus } = await changeStatus(id, status, req.user!);
   if (status === "CANCELLED") await invalidate("catalog"); // stock returned
-  sendOk(res, toOrder(order));
+  const dto = toOrder(order);
+  publishOrderEvent({
+    type: "order.status_changed",
+    orderId: dto.id,
+    userId: dto.userId,
+    status: dto.status,
+    previousStatus,
+    total: dto.total,
+    itemCount: dto.itemCount,
+  });
+  sendOk(res, dto);
 });

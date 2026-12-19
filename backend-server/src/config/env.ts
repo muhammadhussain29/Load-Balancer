@@ -32,6 +32,13 @@ const schema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   REDIS_URL: z.string().url().optional(),
   CACHE_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
+  WEBHOOK_SECRET: z.string().min(16).optional(),
+  WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(10).max(3600).default(300),
+  TICKER_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(1000),
+  JOBS_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
 });
 
 const parsed = schema.safeParse({
@@ -42,6 +49,7 @@ const parsed = schema.safeParse({
   DATABASE_URL: process.env.DATABASE_URL || undefined,
   JWT_SECRET: process.env.JWT_SECRET || undefined,
   REDIS_URL: process.env.REDIS_URL || undefined,
+  WEBHOOK_SECRET: process.env.WEBHOOK_SECRET || undefined,
 });
 
 if (!parsed.success) {
@@ -53,11 +61,14 @@ const raw = parsed.data;
 
 /** True when no JWT secret was provided (only acceptable outside production). */
 export const usingDefaultJwtSecret = !raw.JWT_SECRET;
+/** True when no webhook signing secret was provided (only acceptable outside production). */
+export const usingDefaultWebhookSecret = !raw.WEBHOOK_SECRET;
 
 export const env = {
   ...raw,
   SERVER_ID: raw.SERVER_ID ?? `server-${raw.PORT}`,
   JWT_SECRET: raw.JWT_SECRET ?? "dev-only-insecure-jwt-secret",
+  WEBHOOK_SECRET: raw.WEBHOOK_SECRET ?? "dev-only-insecure-webhook-secret",
 };
 
 export type Env = typeof env;

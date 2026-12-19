@@ -16,6 +16,10 @@ import { ordersRouter } from "./modules/orders/orders.routes.js";
 import { productsRouter, productsV2Router } from "./modules/products/products.routes.js";
 import { systemRouter } from "./modules/system/system.routes.js";
 import { usersRouter } from "./modules/users/users.routes.js";
+import { graphqlRouter } from "./modules/graphql/graphql.routes.js";
+import { jobsRouter } from "./modules/jobs/jobs.routes.js";
+import { realtimeRouter } from "./modules/realtime/realtime.routes.js";
+import { webhooksRouter } from "./modules/webhooks/webhooks.routes.js";
 
 const QUIET_PATHS = new Set(["/health", "/ready", "/_simulation"]);
 
@@ -31,6 +35,8 @@ export function createApp() {
       frameguard: { action: "deny" }, // match the load balancer: API responses are never framed
     }),
   );
+  // Webhooks verify signatures over the raw body, so they are mounted before JSON parsing
+  app.use(webhooksRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
   app.use(
@@ -57,6 +63,9 @@ export function createApp() {
     express.static(path.resolve(env.UPLOAD_DIR), { immutable: true, maxAge: "7d", fallthrough: false }),
   );
 
+  app.use(realtimeRouter); // SSE streams; before /api/orders (which requires a Bearer token)
+  app.use(jobsRouter);
+  app.use(graphqlRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/users", usersRouter);
   app.use("/api/categories", categoriesRouter);

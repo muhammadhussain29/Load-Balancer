@@ -12,7 +12,7 @@ export async function resetDatabase() {
   await waitForCache();
   await flushCache();
   await db().$executeRawUnsafe(
-    'TRUNCATE TABLE "reviews", "order_items", "orders", "refresh_tokens", "products", "categories", "users" CASCADE',
+    'TRUNCATE TABLE "webhook_events", "reviews", "order_items", "orders", "refresh_tokens", "products", "categories", "users" CASCADE',
   );
 }
 

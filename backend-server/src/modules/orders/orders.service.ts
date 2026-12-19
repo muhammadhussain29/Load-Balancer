@@ -95,7 +95,8 @@ export async function changeStatus(orderId: string, next: OrderStatus, actor: Au
       }
     }
 
-    return tx.order.update({ where: { id: orderId }, data: { status: next }, include: withItems });
+    const updated = await tx.order.update({ where: { id: orderId }, data: { status: next }, include: withItems });
+    return { order: updated, previousStatus: order.status };
   });
 }
 

@@ -1,8 +1,13 @@
-import { env, usingDefaultJwtSecret } from "./config/env.js";
+import { env, usingDefaultJwtSecret, usingDefaultWebhookSecret } from "./config/env.js";
 import { createApp } from "./app.js";
 import { logger } from "./lib/logger.js";
 import { cacheStatus, disconnectCache, waitForCache } from "./lib/cache.js";
 import { databaseConfigured, disconnectDatabase } from "./lib/prisma.js";
+import { closeJobs, startJobWorker } from "./modules/jobs/queue.js";
+import { closeBus } from "./realtime/bus.js";
+import { closeAllSse } from "./realtime/sse.js";
+import { startTicker, stopTicker } from "./realtime/ticker.js";
+import { attachRealtime } from "./realtime/websocket.js";
 
 if (usingDefaultJwtSecret) {
   if (env.NODE_ENV === "production") {
@@ -10,6 +15,13 @@ if (usingDefaultJwtSecret) {
     process.exit(1);
   }
   logger.warn("JWT_SECRET is not set; using an insecure development default");
+}
+if (usingDefaultWebhookSecret) {
+  if (env.NODE_ENV === "production") {
+    logger.fatal("WEBHOOK_SECRET must be set in production");
+    process.exit(1);
+  }
+  logger.warn("WEBHOOK_SECRET is not set; using an insecure development default");
 }
 
 const app = createApp();
@@ -23,6 +35,11 @@ const server = app.listen(env.PORT, () => {
   );
 });
 
+// WebSocket endpoints, the shared ticker and this replica's background-job worker
+const closeRealtime = attachRealtime(server);
+startTicker();
+startJobWorker();
+
 // Keep-alive must outlive the load balancer's pooled sockets to avoid reset races
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
@@ -32,8 +49,13 @@ function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info(`[${env.SERVER_ID}] Received ${signal}. Shutting down gracefully...`);
+  // Long-lived connections would otherwise keep server.close() waiting
+  stopTicker();
+  closeAllSse();
+  void closeRealtime();
   server.close(async () => {
-    await Promise.allSettled([disconnectDatabase(), disconnectCache()]);
+    await closeJobs();
+    await Promise.allSettled([disconnectDatabase(), disconnectCache(), closeBus()]);
     logger.info(`[${env.SERVER_ID}] Closed all active connections. Server stopped.`);
     process.exit(0);
   });
