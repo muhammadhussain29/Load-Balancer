@@ -39,6 +39,10 @@ const schema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  // Failure simulation (/_simulation, ?delay=): development/testing feature, off by default
+  // in production. When SIMULATION_TOKEN is set, /_simulation requires it in x-simulation-token.
+  SIMULATION_ENABLED: z.enum(["true", "false"]).optional(),
+  SIMULATION_TOKEN: z.string().min(16).optional(),
 });
 
 const parsed = schema.safeParse({
@@ -50,6 +54,8 @@ const parsed = schema.safeParse({
   JWT_SECRET: process.env.JWT_SECRET || undefined,
   REDIS_URL: process.env.REDIS_URL || undefined,
   WEBHOOK_SECRET: process.env.WEBHOOK_SECRET || undefined,
+  SIMULATION_ENABLED: process.env.SIMULATION_ENABLED || undefined,
+  SIMULATION_TOKEN: process.env.SIMULATION_TOKEN || undefined,
 });
 
 if (!parsed.success) {
@@ -66,6 +72,7 @@ export const usingDefaultWebhookSecret = !raw.WEBHOOK_SECRET;
 
 export const env = {
   ...raw,
+  SIMULATION_ENABLED: raw.SIMULATION_ENABLED ? raw.SIMULATION_ENABLED === "true" : raw.NODE_ENV !== "production",
   SERVER_ID: raw.SERVER_ID ?? `server-${raw.PORT}`,
   JWT_SECRET: raw.JWT_SECRET ?? "dev-only-insecure-jwt-secret",
   WEBHOOK_SECRET: raw.WEBHOOK_SECRET ?? "dev-only-insecure-webhook-secret",

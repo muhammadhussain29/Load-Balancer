@@ -6,6 +6,8 @@ afterEach(() => {
   simulation.failed = false;
   simulation.delay = 0;
   simulation.failureStatus = 500;
+  simulation.failureRate = 0;
+  simulation.down = false;
 });
 
 describe("system endpoints", () => {
@@ -62,5 +64,24 @@ describe("behaviour simulation", () => {
     const healthStart = Date.now();
     await api().get("/health");
     expect(Date.now() - healthStart).toBeLessThan(140);
+  });
+
+  it("fails a share of application requests at the configured failure rate, never health checks", async () => {
+    await api().post("/_simulation").send({ failure_rate: 50 });
+    const statuses: number[] = [];
+    for (let i = 0; i < 60; i++) statuses.push((await api().get("/api/test")).status);
+    const failures = statuses.filter((s) => s === 500).length;
+    expect(failures).toBeGreaterThan(5);
+    expect(failures).toBeLessThan(55);
+    for (let i = 0; i < 10; i++) expect((await api().get("/health")).status).toBe(200);
+    expect((await api().get("/_simulation")).body.simulation.state).toBe("flaky");
+  });
+
+  it("resets connections in down mode, and reset restores normal behaviour", async () => {
+    await api().post("/_simulation").send({ down: true });
+    await expect(api().get("/health")).rejects.toThrow();
+    await api().post("/_simulation").send({ reset: true });
+    expect((await api().get("/health")).status).toBe(200);
+    expect((await api().get("/_simulation")).body.simulation.state).toBe("normal");
   });
 });
