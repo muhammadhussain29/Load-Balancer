@@ -25,7 +25,8 @@ function syncBackendSimulation(host, port, payload) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(data)
+        "Content-Length": Buffer.byteLength(data),
+        ...(config.simulation.token ? { "x-simulation-token": config.simulation.token } : {})
       },
       timeout: 2000
     };
@@ -36,7 +37,7 @@ function syncBackendSimulation(host, port, payload) {
         body += chunk;
       });
       res.on("end", () => {
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300 });
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode });
       });
     });
 
@@ -499,6 +500,11 @@ class DashboardController {
    * Configures artificial response delay, failure simulation, or normal/recovery state.
    */
   async setServerSimulation(req, res) {
+    if (!config.simulation.enabled) {
+      return errorResponse(res, "Failure simulation is disabled (SIMULATION_ENABLED=false)", 403, {
+        code: "SIMULATION_DISABLED"
+      });
+    }
     try {
       const { serverId } = req.params;
       if (!serverId || typeof serverId !== "string" || !serverId.trim()) {
@@ -511,16 +517,29 @@ class DashboardController {
         return errorResponse(res, `Server '${trimmedId}' not found`, 404);
       }
 
-      const { delay, failed, failure_status, failureStatus, state } = req.body || {};
+      const { delay, failed, failure_status, failureStatus, failure_rate, failureRate, down, state } = req.body || {};
       const updates = {};
 
-      // Support state keyword convenience (e.g. state: "normal" resets delay and failure)
+      // State keywords: "normal" resets everything (recovery); "failed" and "down" force them
       if (state === "normal") {
-        updates.delay = 0;
-        updates.failed = false;
+        Object.assign(updates, { delay: 0, failed: false, failure_rate: 0, down: false });
       } else if (state === "failed") {
         updates.failed = true;
+      } else if (state === "down") {
+        updates.down = true;
+      } else if (state !== undefined) {
+        return errorResponse(res, "Field 'state' must be one of: normal, failed, down", 400);
       }
+
+      const rate = failure_rate !== undefined ? failure_rate : failureRate;
+      if (rate !== undefined) {
+        const parsedRate = Number(rate);
+        if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+          return errorResponse(res, "Field 'failure_rate' must be a number between 0 and 100 (percent)", 400);
+        }
+        updates.failure_rate = parsedRate;
+      }
+      if (down !== undefined) updates.down = Boolean(down);
 
       if (delay !== undefined) {
         const parsedDelay = Number(delay);
@@ -555,14 +574,16 @@ class DashboardController {
       const updatedServer = serverPool.setServerSimulation(trimmedId, updates);
 
       // Forward to backend instance
-      await syncBackendSimulation(server.host, server.port, {
+      const sync = await syncBackendSimulation(server.host, server.port, {
         delay: updatedServer.simulation.delay,
         failed: updatedServer.simulation.failed,
-        failure_status: updatedServer.simulation.failure_status
+        failure_status: updatedServer.simulation.failure_status,
+        failure_rate: updatedServer.simulation.failure_rate,
+        down: updatedServer.simulation.down
       });
 
       // If failure state changed, immediately probe health to synchronize health status
-      if (updates.failed !== undefined) {
+      if (updates.failed !== undefined || updates.down !== undefined) {
         await healthChecker.checkServer(server, { decisive: true });
       }
 
@@ -572,7 +593,10 @@ class DashboardController {
           server_id: trimmedId,
           simulation: updatedServer.simulation,
           healthy: server.healthy,
-          enabled: server.enabled
+          enabled: server.enabled,
+          // Whether the backend accepted the change (it may be offline, disabled or reject the token)
+          backend_synced: sync.ok,
+          ...(sync.ok ? {} : { backend_error: sync.error || `HTTP ${sync.status}` })
         },
         `Simulation settings for server '${trimmedId}' updated successfully`,
         200
@@ -603,10 +627,13 @@ class DashboardController {
         res,
         {
           server_id: trimmedId,
+          simulation_enabled: config.simulation.enabled,
           simulation: server.simulation || {
             delay: 0,
             failed: false,
             failure_status: 500,
+            failure_rate: 0,
+            down: false,
             state: "normal"
           }
         },

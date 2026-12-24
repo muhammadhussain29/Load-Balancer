@@ -1,13 +1,30 @@
 import { Router } from "express";
+import { shutdownManager } from "../core/shutdownManager.js";
 import { dashboardController } from "../controllers/dashboardController.js";
 import { loadTestController } from "../controllers/loadTestController.js";
 import { routingController } from "../controllers/routingController.js";
-import { requireAdminAuth } from "../middleware/auth.js";
+import { managementAuth, requireAdminAuth } from "../middleware/auth.js";
+import { authController } from "../controllers/authController.js";
+import { systemController } from "../controllers/systemController.js";
 import { clusterController } from "../controllers/clusterController.js";
 import { controlPlane } from "../services/controlPlane.js";
 import { dashboardStream } from "../services/dashboardStream.js";
 
 const router = Router();
+
+// Liveness of this load balancer (unauthenticated, reveals nothing): container health checks
+router.get("/health", (req, res) => {
+  const draining = shutdownManager.isShuttingDown;
+  res.status(draining ? 503 : 200).json({ status: draining ? "draining" : "ok" });
+});
+
+// Self-service authentication (verifies its own credentials)
+router.post("/auth/login", (req, res) => authController.login(req, res));
+router.post("/auth/password", (req, res) => authController.changeOwnPassword(req, res));
+
+// Everything below needs credentials (an API key or a dashboard session); changes need
+// the admin role. Viewers get read-only access.
+router.use(managementAuth);
 
 // Every mutating request: persisted (Postgres) with an audit-log row, then announced
 // to the other replicas and the cluster event feed
@@ -16,6 +33,18 @@ router.use(controlPlane.middleware());
 // Live dashboard feed (Server-Sent Events): replaces client-side polling
 router.get("/stream", (req, res) => dashboardStream.handle(req, res));
 router.get("/audit", (req, res) => clusterController.getAudit(req, res));
+
+router.get("/auth/me", (req, res) => authController.me(req, res));
+router.get("/users", requireAdminAuth, (req, res) => authController.listUsers(req, res));
+router.post("/users", requireAdminAuth, (req, res) => authController.createUser(req, res));
+router.put("/users/:username", requireAdminAuth, (req, res) => authController.updateUser(req, res));
+router.delete("/users/:username", requireAdminAuth, (req, res) => authController.deleteUser(req, res));
+
+// Effective (non-secret) configuration and security posture
+router.get("/system", (req, res) => systemController.getSystem(req, res));
+router.get("/health-history", (req, res) => systemController.getHealthHistory(req, res));
+router.get("/request-log", (req, res) => systemController.getRequestLog(req, res));
+router.get("/metrics/history", (req, res) => systemController.getMetricsHistory(req, res));
 
 // Read-only Telemetry and Reporting
 router.get("/overview", (req, res) => dashboardController.getOverview(req, res));

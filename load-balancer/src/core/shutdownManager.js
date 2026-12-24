@@ -59,7 +59,7 @@ class ShutdownManager {
   /**
    * Initiates graceful shutdown process.
    * @param {Object} options
-   * @param {import('node:http').Server} [options.server]
+   * @param {import('node:http').Server | import('node:http').Server[]} [options.server]
    * @param {Object} [options.healthChecker]
    * @param {number} [options.deadlineMs]
    * @param {boolean} [options.exitProcess=false]
@@ -86,8 +86,10 @@ class ShutdownManager {
     }
 
     // 2. Stop accepting new connections on the HTTP server
-    if (server && typeof server.close === "function") {
-      server.close(() => {
+    // A single server or several (proxy and admin listeners)
+    for (const srv of [].concat(server ?? [])) {
+      if (typeof srv?.close !== "function") continue;
+      srv.close(() => {
         console.log("[ShutdownManager] HTTP server closed to new connections.");
       });
     }

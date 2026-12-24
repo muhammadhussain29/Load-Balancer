@@ -5,11 +5,24 @@ import { corsMiddleware } from "./middleware/cors.js";
 import { securityHeadersMiddleware } from "./middleware/securityHeaders.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import { errorResponse } from "./utils/response.js";
+import { setDeniedHandler, setSessionResolver } from "./middleware/auth.js";
+import { controlPlane } from "./services/controlPlane.js";
+import { userStore } from "./services/userStore.js";
+
+// Sessions resolve against the user store; rejected management calls are audited (sampled)
+setSessionResolver((claims) => userStore.resolveSession(claims));
+setDeniedHandler((req, status) => controlPlane.recordDenied(req, status));
 
 /**
- * Creates and configures the Load Balancer Express application.
+ * Creates the Load Balancer Express application.
+ *
+ * @param {Object} [options]
+ * @param {"combined"|"proxy"|"admin"} [options.role="combined"]
+ *   - "proxy": public data plane only; the management API is not reachable on it.
+ *   - "admin": management API only (`/api/dashboard/*`, `/health`), for ADMIN_PORT.
+ *   - "combined": both on one listener (local development and tests).
  */
-export function createApp() {
+export function createApp({ role = "combined" } = {}) {
   const app = express();
 
   // Security: Do not expose technology stack
@@ -24,17 +37,29 @@ export function createApp() {
   // Request logger for incoming proxy traffic
   app.use(requestLogger);
 
-  // Mount Dashboard Management APIs (with JSON body parsing and bounded payload limits)
-  app.use(
-    "/api/dashboard",
-    express.json({ limit: "1mb" }),
-    express.urlencoded({ extended: true, limit: "1mb" }),
-    dashboardRoutes
-  );
+  if (role !== "proxy") {
+    // Management API (JSON bodies with bounded payload limits)
+    app.use(
+      "/api/dashboard",
+      express.json({ limit: "1mb" }),
+      express.urlencoded({ extended: true, limit: "1mb" }),
+      dashboardRoutes
+    );
+  }
 
-  // Mount Proxy routes for all other traffic
-  // Note: We avoid global body parsers here so raw req stream pipes directly to backend
-  app.use("/", proxyRoutes);
+  if (role === "admin") {
+    app.get("/health", (req, res) => res.redirect(307, "/api/dashboard/health"));
+    app.use((req, res) => errorResponse(res, "Not found on the management listener", 404));
+  } else {
+    if (role === "proxy") {
+      // The management plane lives on its own port; never forward these paths to backends
+      app.use("/api/dashboard", (req, res) =>
+        errorResponse(res, "The management API is not served on the public port", 404)
+      );
+    }
+    // Everything else is proxied. No global body parsers: the raw stream goes to the backend
+    app.use("/", proxyRoutes);
+  }
 
   // Centralized Error Handling Middleware
   app.use((err, req, res, next) => {

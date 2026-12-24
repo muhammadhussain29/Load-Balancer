@@ -69,15 +69,54 @@ function getAdminApiKey() {
   // If no key provided in environment, generate an ephemeral cryptographically secure key
   const ephemeralKey = crypto.randomBytes(24).toString("hex");
   if (process.env.NODE_ENV !== "test") {
-    console.warn(
-      `[Security Warning] ADMIN_API_KEY is not set in environment. Generated ephemeral key: ${ephemeralKey}`
-    );
+    // The key itself is never logged
+    console.warn("[Security Warning] ADMIN_API_KEY is not set; using a random per-process key (API-key access disabled in practice).");
   }
   return ephemeralKey;
 }
 
+const isProduction = process.env.NODE_ENV === "production";
+const flag = (name, fallback) => {
+  const v = process.env[name];
+  if (v === undefined || v === "") return fallback;
+  return v === "true" || v === "1";
+};
+
 export const config = {
   port: parseInt(process.env.PORT || "9000", 10),
+  isProduction,
+  // Management API on its own listener (data plane and admin plane separated).
+  // Unset: served on the proxy port under /api/dashboard (local development, tests).
+  adminPort: process.env.ADMIN_PORT ? parseInt(process.env.ADMIN_PORT, 10) : null,
+  auth: {
+    // Signs dashboard session tokens; a random per-process secret if unset (sessions then
+    // end on restart and differ between replicas, so set it outside local development)
+    sessionSecret: process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex"),
+    sessionSecretConfigured: Boolean(process.env.SESSION_SECRET?.trim()),
+    sessionTtlSeconds: parseInt(process.env.SESSION_TTL_SECONDS || String(8 * 3600), 10),
+    // Reads of the management API need credentials too (telemetry reveals topology)
+    requireAuthForReads: flag("MANAGEMENT_READ_AUTH", true),
+    // First dashboard administrator, created once when no users exist
+    bootstrapUsername: process.env.DASHBOARD_ADMIN_USERNAME?.trim() || "admin",
+    bootstrapPassword: process.env.DASHBOARD_ADMIN_PASSWORD || "",
+    loginMaxFailures: parseInt(process.env.LOGIN_MAX_FAILURES || "5", 10),
+    loginLockoutSeconds: parseInt(process.env.LOGIN_LOCKOUT_SECONDS || "900", 10)
+  },
+  // Failure injection into backends (development/testing feature). Off by default in
+  // production; the shared token authenticates the LB to the backends' /_simulation.
+  simulation: {
+    enabled: flag("SIMULATION_ENABLED", !isProduction),
+    token: process.env.SIMULATION_TOKEN || ""
+  },
+  // Request and health history in Postgres (when the control plane database is configured)
+  history: {
+    requestLogEnabled: flag("REQUEST_LOG_PERSIST", true),
+    flushIntervalMs: parseInt(process.env.REQUEST_LOG_FLUSH_MS || "1000", 10),
+    maxQueue: parseInt(process.env.REQUEST_LOG_MAX_QUEUE || "5000", 10),
+    requestRetentionDays: parseInt(process.env.REQUEST_LOG_RETENTION_DAYS || "7", 10),
+    healthRetentionDays: parseInt(process.env.HEALTH_HISTORY_RETENTION_DAYS || "30", 10),
+    metricsRetentionDays: parseInt(process.env.METRICS_RETENTION_DAYS || "30", 10)
+  },
   adminApiKey: getAdminApiKey(),
   allowedBackendHosts: parseAllowedBackendHosts(),
   corsAllowedOrigins: parseCorsAllowedOrigins(),
@@ -122,7 +161,14 @@ export const config = {
       .split(",")
       .map((c) => parseInt(c.trim(), 10))
       .filter((c) => Number.isInteger(c) && c >= 500 && c <= 599),
-    idempotentMethods: ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]
+    idempotentMethods: ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"],
+    // Jittered pause before a retry, scaled by attempt number
+    backoffBaseMs: parseInt(process.env.PROXY_RETRY_BACKOFF_MS || "25", 10),
+    // Retry budget: retries may not exceed this share of requests in the window (plus a
+    // small floor), so a struggling cluster is not hit by a retry storm
+    budgetRatio: parseFloat(process.env.PROXY_RETRY_BUDGET_RATIO || "0.2"),
+    budgetMinRetries: parseInt(process.env.PROXY_RETRY_BUDGET_MIN || "10", 10),
+    budgetWindowMs: parseInt(process.env.PROXY_RETRY_BUDGET_WINDOW_MS || "10000", 10)
   },
   shutdown: {
     deadlineMs: parseInt(process.env.SHUTDOWN_DEADLINE_MS || "10000", 10)
@@ -163,3 +209,24 @@ export const config = {
   },
   servers: parseBackendServers()
 };
+
+/**
+ * Problems that make the configuration unsafe for production. The server refuses to
+ * start and names them, instead of silently degrading.
+ * @returns {string[]} empty when acceptable (always empty outside production)
+ */
+export function productionConfigProblems(env = process.env) {
+  if (env.NODE_ENV !== "production") return [];
+  const problems = [];
+  const key = env.ADMIN_API_KEY?.trim();
+  if (!key) problems.push("ADMIN_API_KEY is required");
+  else if (key.length < 24) problems.push("ADMIN_API_KEY must be at least 24 characters");
+  if (!env.SESSION_SECRET?.trim()) problems.push("SESSION_SECRET is required (signs dashboard sessions)");
+  if (!env.LB_DATABASE_URL?.trim() && env.LB_ALLOW_IN_MEMORY_CONFIG !== "true") {
+    problems.push("LB_DATABASE_URL is required (or set LB_ALLOW_IN_MEMORY_CONFIG=true to run without persistence)");
+  }
+  if (env.SIMULATION_ENABLED === "true" && !env.SIMULATION_TOKEN?.trim()) {
+    problems.push("SIMULATION_TOKEN is required when SIMULATION_ENABLED=true in production");
+  }
+  return problems;
+}

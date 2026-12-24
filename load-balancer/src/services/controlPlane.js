@@ -4,7 +4,6 @@ import { serverPool as defaultServerPool } from "../core/serverPool.js";
 import { routeRuleEngine as defaultRuleEngine } from "../routing/routeRuleEngine.js";
 import { strategyManager as defaultStrategyManager } from "../strategies/strategyManager.js";
 import { eventBus } from "./eventBus.js";
-import { checkAdminKey } from "../middleware/auth.js";
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const AUDIT_MEMORY_LIMIT = 500;
@@ -63,8 +62,74 @@ const MIGRATIONS = [
       CREATE INDEX audit_log_outcome_idx ON ${s}.audit_log (outcome, id DESC);
       CREATE TABLE ${s}.meta (key text PRIMARY KEY, value jsonb NOT NULL);
     `
+  },
+  {
+    version: 2,
+    name: "dashboard users, request and health history, per-minute metrics",
+    sql: (s) => `
+      CREATE TABLE ${s}.users (
+        username text PRIMARY KEY CHECK (username ~ '^[a-z0-9_.-]{3,40}$'),
+        password_hash text NOT NULL,
+        role text NOT NULL CHECK (role IN ('admin', 'viewer')),
+        token_version integer NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        last_login_at timestamptz
+      );
+      CREATE TABLE ${s}.request_log (
+        id bigserial PRIMARY KEY,
+        at timestamptz NOT NULL,
+        instance text NOT NULL,
+        request_id text,
+        method text NOT NULL,
+        path text NOT NULL,
+        status integer NOT NULL,
+        server_id text,
+        latency_ms real NOT NULL,
+        success boolean NOT NULL,
+        error text,
+        retries smallint NOT NULL DEFAULT 0
+      );
+      CREATE INDEX request_log_at_idx ON ${s}.request_log (at DESC);
+      CREATE INDEX request_log_server_idx ON ${s}.request_log (server_id, at DESC);
+      CREATE INDEX request_log_status_idx ON ${s}.request_log (status, at DESC);
+      CREATE TABLE ${s}.health_events (
+        id bigserial PRIMARY KEY,
+        at timestamptz NOT NULL DEFAULT now(),
+        instance text NOT NULL,
+        server_id text NOT NULL,
+        healthy boolean NOT NULL,
+        reason text,
+        latency_ms real
+      );
+      CREATE INDEX health_events_server_idx ON ${s}.health_events (server_id, at DESC);
+      CREATE INDEX health_events_at_idx ON ${s}.health_events (at DESC);
+      CREATE TABLE ${s}.metrics_minute (
+        minute timestamptz NOT NULL,
+        instance text NOT NULL,
+        server_id text NOT NULL,
+        requests integer NOT NULL,
+        errors integer NOT NULL,
+        load_test_requests integer NOT NULL DEFAULT 0,
+        latency_sum double precision NOT NULL,
+        latency_max real NOT NULL,
+        PRIMARY KEY (minute, instance, server_id)
+      );
+      CREATE INDEX metrics_minute_minute_idx ON ${s}.metrics_minute (minute DESC);
+    `
   }
 ];
+
+/** Copies a request body with any password/secret/token-like field replaced. */
+function redactSecrets(value) {
+  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, /pass|secret|token|key/i.test(k) ? "[redacted]" : redactSecrets(v)])
+    );
+  }
+  return value;
+}
 
 /** JSON with sorted keys, so equal objects compare equal regardless of key order. */
 function canonical(value) {
@@ -539,16 +604,15 @@ export class ControlPlane {
     const requestBody =
       req.body && typeof req.body === "object" && Object.keys(req.body).length > 0
         ? JSON.stringify(req.body).length <= 4000
-          ? req.body
+          ? redactSecrets(req.body)
           : { truncated: true }
         : undefined;
     return {
       id: null,
       at: new Date().toISOString(),
       instance: config.instanceId,
-      actor:
-        extra.actor ||
-        (status === 401 || status === 403 ? "anonymous" : header("x-admin-actor")?.slice(0, 64) || "api-key"),
+      // Who: the dashboard user, or the API key holder (optionally naming itself)
+      actor: extra.actor || req.auth?.actor || "anonymous",
       client_ip: req.ip || req.socket?.remoteAddress || null,
       user_agent: header("user-agent"),
       method: req.method,
@@ -570,11 +634,9 @@ export class ControlPlane {
   middleware() {
     return (req, res, next) => {
       if (!MUTATING.has(req.method)) return next();
-      // Unauthorised requests never wait behind admin writes and cost at most a few rows
-      if (checkAdminKey(req) !== "ok") {
-        res.once("finish", () => this.recordDenied(req, res.statusCode));
-        return next();
-      }
+      // Only authenticated administrators reach the write path (the auth middleware has
+      // already answered 401/403 and recorded the attempt otherwise)
+      if (req.auth?.role !== "admin") return next();
       this.exclusive(
         () =>
           new Promise((release) => {

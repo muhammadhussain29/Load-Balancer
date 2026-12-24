@@ -1,5 +1,8 @@
 import { createApp } from "./app.js";
-import { config } from "./config/servers.js";
+import { config, productionConfigProblems } from "./config/servers.js";
+import { userStore } from "./services/userStore.js";
+import { historyStore } from "./services/historyStore.js";
+import { metricsService } from "./services/metricsService.js";
 import { healthChecker } from "./services/healthChecker.js";
 import { shutdownManager } from "./core/shutdownManager.js";
 import { routeRuleEngine } from "./routing/routeRuleEngine.js";
@@ -11,7 +14,17 @@ import { controlPlane } from "./services/controlPlane.js";
 import { serverPool } from "./core/serverPool.js";
 import { loadTestEngine } from "./services/loadTestEngine.js";
 
-const app = createApp();
+// Refuse an unsafe production configuration up front, naming what is missing
+const problems = productionConfigProblems();
+if (problems.length > 0) {
+  console.error("[Config] Refusing to start in production:");
+  for (const p of problems) console.error(`  - ${p}`);
+  process.exit(1);
+}
+
+// Data plane and management plane on separate listeners when ADMIN_PORT is set
+const app = createApp({ role: config.adminPort ? "proxy" : "combined" });
+const adminApp = config.adminPort ? createApp({ role: "admin" }) : null;
 
 // Stored configuration must be in place before traffic or health checks start
 try {
@@ -21,6 +34,30 @@ try {
   controlPlane.lastError = err.message;
   console.error(`[ControlPlane] initialisation failed (${err.message}); running with in-memory configuration.`);
 }
+if (
+  controlPlane.state === "unavailable" &&
+  config.isProduction &&
+  process.env.LB_ALLOW_IN_MEMORY_CONFIG !== "true"
+) {
+  // Without its database a production replica would diverge from the others; exit and
+  // let the orchestrator restart it once Postgres is reachable
+  console.error(
+    `[ControlPlane] Database unreachable (${controlPlane.lastError}). Exiting; set LB_ALLOW_IN_MEMORY_CONFIG=true to run without persistence.`
+  );
+  process.exit(1);
+}
+
+// Dashboard accounts (needs the control-plane database when configured)
+try {
+  await userStore.init();
+} catch (err) {
+  console.error(`[Auth] user store failed to load (${err.message}); only the admin API key works.`);
+}
+
+// Request log, health transitions and per-minute rollups (batched, off the proxy path)
+historyStore.start();
+metricsService.onRecorded = (item, options) => historyStore.recordRequest(item, options);
+serverPool.onHealthTransition = (event) => historyStore.recordHealth(event);
 serverPool.onAutoRemoved = (serverId) => controlPlane.removedBySystem(serverId);
 controlPlane.onHealthProbe = (server) => healthChecker.checkServer(server).catch(() => {});
 loadTestEngine.onTestFinished = (snapshot) => controlPlane.saveLoadTest(snapshot);
@@ -29,7 +66,9 @@ const server = app.listen(config.port, () => {
   console.log(`====================================================`);
   console.log(` HTTP Load Balancer Running`);
   console.log(` Address: http://localhost:${config.port}`);
-  console.log(` Dashboard: http://localhost:${config.port}/api/dashboard/overview`);
+  console.log(
+    ` Management API: http://localhost:${config.adminPort ?? config.port}/api/dashboard (credentials required)`
+  );
   console.log(` Configured Backends:`);
   serverPool.getAllServers().forEach((s) => {
     console.log(`  - [${s.server_id}] http://${s.host}:${s.port}`);
@@ -69,6 +108,13 @@ const server = app.listen(config.port, () => {
   }
 });
 
+const adminServer = adminApp
+  ? adminApp.listen(config.adminPort, () =>
+      console.log(`[Admin] Management API listening on port ${config.adminPort} (separate from proxy traffic)`)
+    )
+  : null;
+adminServer?.on("connection", (socket) => shutdownManager.trackSocket(socket));
+
 // WebSocket upgrades bypass Express; proxy them explicitly
 attachUpgradeHandler(server);
 
@@ -90,8 +136,12 @@ function shutdown(signal) {
   const closedStreams = streamRegistry.closeAll();
   if (closedStreams > 0) console.log(`[Shutdown] Closed ${closedStreams} open stream(s).`);
 
+  // Persist what is still queued, then stop timers (best effort, bounded by the deadline)
+  void historyStore.stop();
+  userStore.close();
+
   shutdownManager.initiateShutdown({
-    server,
+    server: [server, adminServer].filter(Boolean),
     healthChecker,
     deadlineMs: config.shutdown?.deadlineMs || 10000,
     exitProcess: true
@@ -101,4 +151,4 @@ function shutdown(signal) {
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
-export { server, shutdown };
+export { server, adminServer, shutdown };
