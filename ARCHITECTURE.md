@@ -104,10 +104,10 @@ client ──► proxy listener :9000
      sticky cookie (HMAC) pins a server when valid
   5  strategy picks among eligible servers: healthy, enabled, not draining, breaker allows
   6  body: streamed upstream, first 1 MB kept for replay; > 10 MB → 413
-  7  connect: keep-alive pool (event streams: separate pool); safeLookup re-checks the
+  7  connect: keep-alive pool (Accept: text/event-stream: separate pool); safeLookup re-checks the
      resolved IP (metadata / link-local → refused)
   8  failure? connection refused (any method) / 502-503 or reset (idempotent only)
-       → jittered backoff (25 ms × attempt × 0.5–1.5) → retry budget check
+       → jittered backoff (25 ms × attempt × 0.5–1.5) → retry budget check (per instance)
        → another server not yet tried (max 2 retries, overall deadline 10 s)
      circuit breaker records success / failure (5xx-aware)
   9  response streamed back + x-served-by, x-lb-instance, x-target-group,
@@ -159,7 +159,7 @@ admin listener :9100  /api/dashboard
 | Health transitions | `lb_config.health_events` (with reasons, 30 d) | Yes | Yes |
 | Rate-limit buckets and policy | Redis | Yes | Policy yes, buckets expire |
 | Cluster events | Redis pub/sub, last 200 in memory | Yes | No |
-| Health, breakers, in-flight, draining, simulation | Memory | No (per instance by design) | No |
+| Health, breakers, retry budget, in-flight, draining, simulation | Memory | No (per instance by design) | No |
 | Live metrics and request window | Memory | No | No |
 
 **Migrations** run under a Postgres advisory lock and are additive (v1: configuration and audit; v2: users and history tables). **Seeding** from built-in defaults happens once per schema; later boots load the stored configuration, so `BACKEND_SERVERS` only seeds an empty store.
@@ -182,7 +182,7 @@ admin listener :9100  /api/dashboard
 | Header injection via rule ids | Ids restricted to `[A-Za-z0-9_.-]`; header values re-checked before sending |
 | Secrets in logs and audit | API key never logged; password/secret/token fields redacted in audit rows; credential-like query parameters (`ticket`, `token`, …) redacted before logging |
 | Failure injection abused | Internal path blocked at the proxy; disabled in production unless enabled; shared token LB → backend; `?delay=` override only while enabled |
-| Retry storms amplifying an outage | Retry budget (20 % of requests + floor) and jittered backoff |
+| Retry storms amplifying an outage | Retry budget per LB instance (20 % of its requests + floor) and jittered backoff |
 | Unsafe production deployment | Startup refuses with named problems: missing key/secret/database, short key, simulation without a token |
 
 ---

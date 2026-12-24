@@ -33,7 +33,7 @@ K="x-api-key: $ADMIN_API_KEY"; A=http://127.0.0.1:9100/api/dashboard
 | GET | `/users` | | Admin. `{ users: [{ username, role, created_at, updated_at, last_login_at }], persistent }` |
 | POST | `/users` | `{ "username", "password", "role": "admin"\|"viewer" }` | Admin. Username: 3–40 chars of `a-z 0-9 . _ -`. Password: 10–200 chars. 409 `USER_EXISTS`. |
 | PUT | `/users/:username` | `{ "role"?, "password"? }` | Admin. Revokes the user's sessions. 409 `LAST_ADMIN` when demoting the last admin. |
-| DELETE | `/users/:username` | | Admin. 409 `LAST_ADMIN` / `SELF_DELETE`. |
+| DELETE | `/users/:username` | | Admin. 404 `USER_NOT_FOUND`; 409 `LAST_ADMIN` / `SELF_DELETE`. |
 
 ```bash
 TOKEN=$(curl -s $A/auth/login -H 'content-type: application/json' \
@@ -107,5 +107,5 @@ curl -s -X POST $A/servers/server-2/simulation -H "$K" -H 'content-type: applica
 | Method | Path | Body | Notes |
 |---|---|---|---|
 | POST | `/load-tests` | `{ "totalRequests" (≤ `LOAD_TEST_MAX_REQUESTS`, 100,000), "concurrency" (≤500), "targetPath" ("/…", not "/_*"), "method"?, "headers"?, "body"?, "durationSeconds"? (≤300), "timeoutMs"? }` | Always targets this load balancer's own proxy port: no external targets. One test at a time (409). 201 `{ testId, ... }`. |
-| GET | `/load-tests/active`, `/load-tests/:id` | | Snapshot: progress, `summary` with `p50/p95/p99LatencyMs`, min/max/avg, `requestsPerSecond`, `statusDistribution`, `backendDistribution`, `errorBreakdown`, timeouts |
+| GET | `/load-tests/active`, `/load-tests/:id` | | `{ testId, status, stopReason, config, progress: { completedRequests, percentComplete, elapsedTimeMs, ... }, metrics: { totalRequests, successfulRequests, failedRequests, requestsPerSecond, averageLatencyMs, minLatencyMs, maxLatencyMs, p50LatencyMs, p95LatencyMs, p99LatencyMs, timeoutCount, statusDistribution, backendDistribution, errorBreakdown }, recentSamples }` |
 | POST | `/load-tests/:id/stop` | | Stops a running test |

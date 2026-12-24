@@ -3,7 +3,8 @@
 ## 1. Start the system
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env  # only creates .env if it doesn't exist (never overwrite an existing .env)
+#   PowerShell: if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # Set every secret in .env: ADMIN_API_KEY (16+ chars), SESSION_SECRET, DASHBOARD_ADMIN_PASSWORD (10+),
 # SIMULATION_TOKEN, JWT_SECRET, WEBHOOK_SECRET, POSTGRES_PASSWORD. For example:
 node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
@@ -30,8 +31,8 @@ Stop with `docker compose --profile ha stop`. Data survives in the `pgdata` volu
 4. **Load test.** Load Testing → 5,000 requests, concurrency 50, `/api/test`. Watch live progress, then p50/p95/p99 and the per-backend distribution.
 5. **Failure simulation.**
    - Failure Simulation → server-2 → failure rate 30 %, status 503 → Apply. Run another load test: nearly every request still succeeds, because 503s on GET are retried on another backend (`x-retry-count`).
-   - Set the status to 500: those are not retried, so the circuit breaker opens for server-2 (Servers page) and traffic shifts away.
-   - *Take down* (confirm): Health shows server-2 unhealthy with the reason, after about 9 s. *Recover*: it is back after about 6 s.
+   - Set the failure rate to 100 % with status 500: 500s are not retried, so after 5 failures in a row the circuit breaker opens for server-2 (Servers page) and traffic shifts away. With a low rate the breaker opens only by chance (5 consecutive failures). Health checks keep passing in this mode.
+   - *Fail all* or *Take down* (confirm): the load balancer probes server-2 at once, so Health shows it unhealthy with the reason within a second. *Recover*: back in rotation at once. A real outage, for example `docker compose stop backend-2`, is detected after 3 failed probes (about 9 s); after a restart, recovery takes 2 successful probes (about 6 s).
 6. **Health history.** Health → transition log with reasons (`ECONNREFUSED`, `HTTP 503`, ...), stored in Postgres for every replica.
 7. **Routing.** Routing → the `/api/products` rule sends traffic to the "products" group. Add a canary (10 % to "special") and observe `x-canary` across 20 requests.
 8. **History.** Analytics → *Stored traffic history* (1 h / 6 h / 24 h / 7 d). Requests Log → *Stored history*, filter `5xx`.
@@ -47,7 +48,8 @@ Stop with `docker compose --profile ha stop`. Data survives in the `pgdata` volu
   - p50 is typical latency; p95 and p99 show queuing.
   - With one client IP, `ip-hash` and `consistent-hashing` put all traffic on one server. That is correct: they hash the client.
   - Throughput on a laptop is bound by Docker networking and the shared CPU. Compare runs on the same machine only.
-- **Retries under failure:** check `retry_budget` in `/overview` (`window_retries`, `denied_total`). Denials mean the budget stopped a retry storm.
+- **Retries under failure:** check `retry_budget` in `/overview` (`window_retries`, `denied_total`). The budget is per load-balancer instance. Denials mean it stopped a retry storm.
+- **The 500 failure run varies:** the breaker opens only after 5 failures in a row. With a random 30 % that happens by chance, so one run may shed server-2 early (few failures) and another late (more failures). The 503 run is stable because every 503 on GET is retried.
 
 ## 4. Algorithms
 

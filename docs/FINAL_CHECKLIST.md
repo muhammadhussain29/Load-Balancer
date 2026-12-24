@@ -23,7 +23,7 @@ Details are in [FINAL_TEST_RESULTS.md](../FINAL_TEST_RESULTS.md).
 | 6 | Health: thresholds, recovery, exclusion, history | ✅ | `serverPool.recordHealthProbe`; reasons and latency in `healthChecker.js`; `health_events`; Health page |
 | 7 | Failure simulation, secured or disabled outside dev | ✅ | `SIMULATION_ENABLED`, `SIMULATION_TOKEN`; latency / failure rate / fail-all / down modes; Failure Simulation page; backend tests |
 | 8 | Load-testing engine | ✅ | `services/loadTestEngine.js` (own LB only), history persisted, `npm run test:load-suite` |
-| 9 | Reliability (breaker, safe retries, backoff, no retry storms, draining, shutdown) | ✅ | `proxy/retryBudget.js`; storm test in the security suite; 503 run in the load suite |
+| 9 | Reliability (breaker, safe retries, backoff, no retry storms, draining, shutdown) | ✅ | `proxy/retryBudget.js` (per instance); storm test in the security suite; 503 run in the load suite |
 | 10 | Advanced routing | ✅ | Path, header and host rules, groups, sticky sessions, canary; ids validated before being reflected in headers |
 | 11 | PostgreSQL (config, request history, health history, load tests, aggregates, retention) | ✅ | Migrations v1 and v2; `services/historyStore.js`; production fails fast without the database |
 | 12 | Real-time SSE with fallback | ✅ | `/stream`, `/snapshot` polling fallback, session check before reconnecting; frontend tests |

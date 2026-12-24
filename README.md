@@ -29,7 +29,9 @@ More documentation: [ARCHITECTURE.md](ARCHITECTURE.md) · [API reference](docs/A
 **Requirements:** Docker with Compose v2.
 
 ```bash
-cp .env.example .env            # then set the secrets in .env (including DASHBOARD_ADMIN_PASSWORD)
+cp -n .env.example .env         # only creates .env if it doesn't exist (never overwrite an existing .env)
+#   PowerShell: if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# then set the secrets in .env (including DASHBOARD_ADMIN_PASSWORD)
 docker compose up -d --build    # or: npm run docker:up
 ```
 
@@ -144,7 +146,7 @@ Other commands: `npm run docker:logs`, `npm run docker:watch` (rebuild on source
 2. Internal paths (`/_*`, including encoded and traversal variants) are rejected with 403. The client's **token bucket** is checked (shared in Redis); over-limit requests get 429 with `Retry-After`.
 3. The **rule engine** matches rules in priority order (header → path → host) and picks a **backend group**. A **sticky-session cookie**, if present and valid, pins the request to one server.
 4. The active **strategy** picks a server among the group's *eligible* servers: healthy, enabled, not draining, and with a circuit that allows traffic.
-5. The request is streamed to the backend over a keep-alive pool (event streams use their own pool); the resolved address is re-validated against SSRF rules on every new connection. Connection failures are **retried** on another server when safe (idempotency rules), after a jittered backoff and only within the cluster-wide **retry budget**.
+5. The request is streamed to the backend over a keep-alive pool (event streams use their own pool); the resolved address is re-validated against SSRF rules on every new connection. Connection failures are **retried** on another server when safe (idempotency rules), after a jittered backoff and only within the load balancer's **retry budget** (per instance, across all backends).
 6. The response streams back with `x-served-by`, `x-lb-instance`, `x-target-group`, `x-matched-rule`, `RateLimit-*`, the backend's `X-Cache` and, when relevant, `x-retry-count` / `x-session-affinity`. Metrics are recorded in memory, and the request (credential-like query parameters redacted) is queued for the batched Postgres request log.
 
 ---
@@ -216,14 +218,14 @@ Seeded defaults (editable at runtime):
   - Eligibility checks have no side effects; a probe slot is claimed only when a request is actually sent.
 - **Retries:** at most 2, only on another eligible backend, and only when safe.
   - Each retry waits a jittered backoff (`PROXY_RETRY_BACKOFF_MS` × attempt × 0.5–1.5) and is dropped if the client has gone.
-  - A **retry budget** caps retries at `PROXY_RETRY_BUDGET_RATIO` (20 %) of the requests in a 10 s window, plus a floor of 10. A cluster where every backend fails therefore receives at most ~1.2× its traffic, not 3×. Budget status is in `/overview` and `/system`.
+  - A **retry budget** (per load-balancer instance, across all backends) caps retries at `PROXY_RETRY_BUDGET_RATIO` (20 %) of the requests in a 10 s window, plus a floor of 10. When every backend fails, they therefore receive at most ~1.2× the traffic, not 3×. Budget status is in `/overview` and `/system`.
   - Connection-refused failures are retried for any method.
   - Failures after the connection opened, and upstream `502`/`503` (`PROXY_RETRYABLE_STATUS_CODES`), are retried only for idempotent methods.
   - Nothing is retried once response headers have been sent, or when the request body was too large to keep for replay.
 - **Request bodies:** streamed upstream with backpressure while up to `PROXY_REPLAY_BUFFER_BYTES` (1 MB) is kept for replay. Larger bodies stream through but are never retried. Bodies over `PROXY_MAX_BODY_BYTES` (10 MB) are rejected with 413, whether declared or chunked.
 - **Streaming:**
   - **WebSocket upgrades** pass the same gates as HTTP: shutdown, internal-path block, rate limit, routing and affinity, circuit breaker, handshake retries. The sockets are then tunnelled.
-  - **Server-Sent Events** are flushed immediately and exempt from idle timeouts.
+  - **Server-Sent Events** are flushed immediately and exempt from idle timeouts. Requests that send `Accept: text/event-stream` (as `EventSource` does) use a separate socket pool (`PROXY_MAX_STREAM_SOCKETS`), so open streams can't take a backend's pooled keep-alive sockets. Streams requested without that header use the normal pool.
   - A backend dying mid-response closes the client connection instead of hanging it.
   - Long-lived streams are counted separately from active requests, so they don't block draining, and shutdown closes them at once.
 - **Health checks:** `GET /health` on every backend at a fixed interval.
@@ -275,7 +277,7 @@ Seeded defaults (editable at runtime):
   - before/after values for every changed entity.
 
   Rejected and unauthorised attempts are recorded too.
-- **`BACKEND_SERVERS` only seeds an empty store.** After the first boot, the stored servers win. To start over, run `docker compose exec postgres psql -U nexus -d nexus -c "DROP SCHEMA lb_config CASCADE"` and restart the load balancers.
+- **`BACKEND_SERVERS` only seeds an empty store.** After the first boot, the stored servers win. Change servers on the Servers page. Starting over with `docker compose exec postgres psql -U nexus -d nexus -c "DROP SCHEMA lb_config CASCADE"` (then restart the load balancers) **permanently deletes the stored configuration, dashboard accounts, audit log, load-test results and all request and health history**. Back it up first with `pg_dump -n lb_config`.
 - **Without `LB_DATABASE_URL`**, or when Postgres is unreachable for `LB_DATABASE_CONNECT_TIMEOUT_MS` at boot, everything runs in memory (local development). With `NODE_ENV=production` the load balancer instead **refuses to start** with a message naming the problem (missing `LB_DATABASE_URL`, unreachable database, missing `SESSION_SECRET`, short `ADMIN_API_KEY`, simulation without a token), unless `LB_ALLOW_IN_MEMORY_CONFIG=true`; compose's restart policy retries once Postgres is back. The audit log then keeps the last 500 entries. Status is reported as `persistence` in `/overview` and `/cluster`.
 
 ### Live dashboard feed (`GET /api/dashboard/stream`)
@@ -494,7 +496,7 @@ Root `.env` (used by Compose; see `.env.example`):
 | Shop API (71) | `npm run test:backend` | Auth, RBAC, catalogue, versioning, uploads, reviews, transactional and concurrent orders, caching, realtime, webhooks, jobs, GraphQL, failure simulation modes. Needs Postgres and Redis (`docker compose up -d postgres redis`). |
 | Frontend (17) | `cd frontend && npm test` | Vitest + Testing Library (jsdom, mocked EventSource): live stream (topics, reconnect, expired session, polling fallback), sign-in form, server form validation, failure simulation page, security page |
 | Compose smoke (15 checks) | `npm run docker:smoke` | Against the running stack: plane separation, credentials, sign-in, cross-site guard, rotation, backend stop/recover, simulation, stored request log |
-| Load suite | `npm run test:load-suite [requests] [concurrency]` | Against the running stack: all 8 algorithms under load, then a backend failing 30 % with 500 (breaker sheds it) and with 503 (retried); restores the algorithm and simulations afterwards |
+| Load suite | `npm run test:load-suite [requests] [concurrency]` | Against the running stack: all 8 algorithms under load, then a backend failing 30 % with 500 (not retried; the circuit breaker opens only when 5 failures happen in a row, so results vary between runs) and with 503 (retried); restores the algorithm and simulations afterwards |
 | Static checks | `cd frontend && npx tsc --noEmit && npx eslint && npx next build`; `cd backend-server && npx tsc --noEmit` | Types, lint, production build |
 
 The integration suite uses ports 8001–8003 and 9000. It refuses to start if they are busy (stop the compose load balancers and frontend first: `docker compose --profile ha stop load-balancer load-balancer-2 frontend`). It only ever kills processes it started itself. Latest results: [FINAL_TEST_RESULTS.md](FINAL_TEST_RESULTS.md).
@@ -508,9 +510,12 @@ docker compose up -d postgres redis            # database + cache only
 cd backend-server && npm ci && npm run db:migrate && npm run db:seed
 npm run build && npm run start:1               # repeat with start:2 / start:3 in other terminals
 cd ../load-balancer && npm ci && ADMIN_API_KEY=dev-key-0123456789 DASHBOARD_ADMIN_PASSWORD=change-me-admin \
-  LB_DATABASE_URL=postgresql://nexus:nexus@localhost:5433/nexus REDIS_URL=redis://localhost:6380/0 npm start   # bash
+  REDIS_URL=redis://localhost:6380/0 npm start   # bash
 #   PowerShell: $env:ADMIN_API_KEY="dev-key-0123456789"; $env:DASHBOARD_ADMIN_PASSWORD="change-me-admin"; npm start
-#   (LB_DATABASE_URL and REDIS_URL are optional: without them configuration, users and history stay in memory)
+#   Configuration, users and history stay in memory. To persist them, also set
+#   LB_DATABASE_URL=postgresql://nexus:<POSTGRES_PASSWORD>@localhost:5433/nexus and LB_DATABASE_SCHEMA=lb_config_dev:
+#   a separate schema, so this LB never shares or seeds the configuration the Compose stack uses (lb_config).
+#   REDIS_URL is optional; without it rate limits and events are per instance.
 cd ../frontend && npm ci && npm run dev        # sign in at http://localhost:3000 as admin
 ```
 
@@ -572,6 +577,6 @@ The full plan, with the reasoning behind each phase, is in [`docs/AUDIT_AND_EXEC
 
 - **No HTTP/2 or TLS termination at the LB:** HTTP/1.1 (with WebSocket and SSE) only. TLS is expected in front of it; set `COOKIE_SECURE=true` then.
 - **Live metrics are per instance:** the dashboard's live charts and the in-memory request window reset on restart. Stored history (request log, rollups, health transitions) survives and covers all replicas.
-- **Circuit breakers and login lockouts are per instance** (by design for breakers; lockout counters are not shared between replicas).
+- **Circuit breakers, retry budgets and login lockouts are per instance** (by design for breakers and budgets; lockout counters are not shared between replicas).
 - **Not hosted anywhere:** everything is verified locally with Docker Compose only.
 - See [FINAL_IMPLEMENTATION_REPORT.md](FINAL_IMPLEMENTATION_REPORT.md) for the full list and reasoning.

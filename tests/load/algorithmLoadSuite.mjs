@@ -1,6 +1,7 @@
 /**
  * Load suite against a running stack: every algorithm under load, then a run with one
- * backend failing 30% of requests, once with 500 (not retried; the breaker sheds it)
+ * backend failing 30% of requests, once with 500 (not retried; the breaker opens only after
+ * 5 failures in a row, so how much it sheds varies between runs)
  * and once with 503 (retried on another backend for GETs).
  * Restores the original algorithm and clears simulations when done, even on error.
  *
@@ -43,7 +44,7 @@ try {
     results.push(row(id, await run()));
   }
   await api("PUT", "/algorithm", { algorithm: "round-robin" });
-  // 500 is not retried (not known to be safe): the circuit breaker sheds the failing backend.
+  // 500 is not retried (not known to be safe); the breaker opens after 5 consecutive failures, by chance at 30%.
   // 503 is retried on another backend for idempotent methods, within the retry budget.
   for (const status of [500, 503]) {
     await api("POST", "/servers/server-2/simulation", { state: "normal" });

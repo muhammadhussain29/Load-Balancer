@@ -26,7 +26,7 @@ All results below come from runs on 2026-12-24, on the development machine (Wind
 | Load suite (all algorithms + failures) | `npm run test:load-suite 2000 50` | ✅ see below |
 | Manual browser walkthrough | Chrome, http://localhost:3000 | ✅ see below |
 
-The LB unit suite was rerun after the last code changes: the separate socket pool for event streams, the exclusive backoff bound, and ordered health-history writes. The integration suite was rerun after them, and the smoke test against images rebuilt from them.
+The full LB unit suite was rerun on the final code (103/103, exit 0) after the last code changes: the separate socket pool for event streams, the exclusive backoff bound, and ordered health-history writes. The integration suite was rerun after them, and the smoke test against images rebuilt from them.
 
 ## Issues found by the tests and fixed (not hidden)
 
@@ -64,12 +64,16 @@ After that earlier run the database held 10,024 requests in `metrics_minute` (10
 | weighted-least-connections | 2000/2000 | 478.13 | 95 | 152 | 341 | 674 / 670 / 656 |
 | ip-hash | 2000/2000 | 438.40 | 89 | 221 | 488 | all on server-3 (one client IP: expected) |
 | consistent-hashing | 2000/2000 | 410.34 | 103 | 242 | 355 | all on server-1 (one client IP: expected) |
-| server-2 fails 30 % with **500** | 1992/2000 | 362.25 | 114 | 274 | 470 | 993 / **15** / 992 |
+| server-2 fails 30 % with **500** (run A) | 1880/2000 | 490.32 | 90 | 173 | 304 | 817 / 367 / 816 |
+| server-2 fails 30 % with **500** (run B) | 1992/2000 | 362.25 | 114 | 274 | 470 | 993 / **15** / 992 |
 | server-2 fails 30 % with **503** | **2000/2000** | 333.22 | 141 | 254 | 347 | 944 / 102 / 954 |
 
 Distribution is server-1 / server-2 / server-3; latencies are in ms. All weights are equal, so the weighted strategies behave like their unweighted versions.
 
-- **500 run:** 500 is not retried, because it is not known to be safe. The circuit breaker opened for server-2 and shed it: it received only 15 requests. The 8 failed requests are 500s that server-2 returned before the breaker opened or on half-open probes.
+- **500 runs:** 500 is not retried, because it is not known to be safe, and no retries were recorded. The circuit breaker opens only after 5 failures *in a row*; at a random 30 % that happens by chance, so the outcome varies.
+  - **Run A** comes from a first execution of the suite, which had only the 500 scenario. server-2 kept receiving traffic between breaker openings (367 requests), and 120 requests failed.
+  - **Run B** comes from the final execution. The breaker opened almost immediately and server-2 received only 15 requests; 8 failed.
+  - Both runs are reported. The algorithm rows above are from the final execution. The first execution's algorithm rows were also all 2000/2000, at 440–595 req/s.
 - **503 run:** 503 on GET is retried on another backend. All 2,000 succeeded. The retry budget recorded 46 retries in its window and 0 denials.
 - **After the suite:** it restored the algorithm (`least-connections`) and the simulation. The breaker it left open on server-2 was reset through the API. Both replicas then reported all breakers CLOSED.
 
@@ -90,6 +94,15 @@ Done on the final frontend build. The LB changes made afterwards don't touch the
 - Failure Simulation: *Take down* (confirm dialog) → server-2 down and unhealthy; *Recover* → healthy.
 - Security, System, Analytics (stored-history card) and Requests (stored log) render with real data.
 - No console errors. Sign-out → login page.
+
+## Secret exposure check
+
+Each `.env` value of 8 or more characters (7 values) was searched for, reporting key names only, in:
+- every tracked file
+- the full git history (all commits, patches)
+- `docker compose logs` of the running stack.
+
+Result: **none found** in any of them.
 
 ## Not run / limitations of this verification
 
