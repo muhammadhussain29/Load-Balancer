@@ -270,7 +270,7 @@ export function useServersData() {
   // Restore single server to normal
   const handleRestoreServer = useCallback(
     async (serverId: string) => {
-      await handleSetSimulation(serverId, { delay: 0, failed: false });
+      await handleSetSimulation(serverId, { state: "normal" });
     },
     [handleSetSimulation]
   );
@@ -280,7 +280,7 @@ export function useServersData() {
     try {
       await Promise.all(
         servers.map((s) =>
-          serversService.setSimulation(s.server_id, { delay: 0, failed: false })
+          serversService.setSimulation(s.server_id, { state: "normal" })
         )
       );
       toast({

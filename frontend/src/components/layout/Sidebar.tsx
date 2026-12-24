@@ -14,6 +14,10 @@ import {
   Route,
   ShieldCheck,
   ScrollText,
+  HeartPulse,
+  FlaskConical,
+  KeyRound,
+  Settings2,
 } from "lucide-react";
 import { NAVIGATION_ITEMS, NavItem } from "@/constants/navigation";
 import { formatAlgorithm, type LbStatus } from "@/hooks/useLbStatus";
@@ -29,6 +33,10 @@ const iconMap: Record<NavItem["iconName"], React.ComponentType<{ className?: str
   Route,
   ShieldCheck,
   ScrollText,
+  HeartPulse,
+  FlaskConical,
+  KeyRound,
+  Settings2,
 };
 
 interface SidebarProps {

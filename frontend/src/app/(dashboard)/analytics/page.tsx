@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { StoredTrafficHistoryCard } from "@/components/analytics/StoredTrafficHistoryCard";
 import {
   RotateCcw,
   Radio,
@@ -200,6 +201,9 @@ export default function AnalyticsPage() {
         {/* Area Chart: Throughput & Volume over Time */}
         <ThroughputAreaChart timeSeries={timeSeries} />
       </div>
+
+      {/* Durable history (Postgres rollups across replicas) */}
+      <StoredTrafficHistoryCard />
 
       {/* Server Performance Comparison Matrix */}
       <ServerComparisonTable

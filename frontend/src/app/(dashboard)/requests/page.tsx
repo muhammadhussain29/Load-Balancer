@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { StoredRequestLog } from "@/components/requests/StoredRequestLog";
 import {
   RotateCcw,
   Radio,
@@ -207,6 +208,9 @@ export default function RequestsPage() {
         request={selectedRequest}
         onClose={() => setSelectedRequest(null)}
       />
+
+      {/* Durable, filterable history across replicas (Postgres) */}
+      <StoredRequestLog />
     </div>
   );
 }

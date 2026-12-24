@@ -13,6 +13,30 @@ export function ServerSimulationBadge({
   simulation,
   className = "",
 }: ServerSimulationBadgeProps) {
+  if (simulation?.down) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-400 ${className}`}
+        title="Simulated outage: every connection is reset"
+      >
+        <AlertOctagon className="h-3 w-3" />
+        <span>Down (connections reset)</span>
+      </span>
+    );
+  }
+
+  if (simulation && !simulation.failed && (simulation.failure_rate ?? 0) > 0) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-400 ${className}`}
+        title={`Intermittent failures: ${simulation.failure_rate}% of requests fail${simulation.delay ? `, +${simulation.delay}ms latency` : ""}`}
+      >
+        <AlertOctagon className="h-3 w-3" />
+        <span>Flaky ({simulation.failure_rate}%)</span>
+      </span>
+    );
+  }
+
   if (!simulation || (!simulation.failed && (!simulation.delay || simulation.delay === 0))) {
     return (
       <span

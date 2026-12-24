@@ -71,10 +71,7 @@ function ServerSimulationModalContent({
     try {
       setIsSubmitting(true);
       setErrorMessage(null);
-      await onSubmit(server.server_id, {
-        delay: 0,
-        failed: false,
-      });
+      await onSubmit(server.server_id, { state: "normal" });
       onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to reset simulation";

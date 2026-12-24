@@ -1,7 +1,7 @@
 export interface NavItem {
   title: string;
   href: string;
-  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route" | "ShieldCheck" | "ScrollText";
+  iconName: "LayoutDashboard" | "Server" | "BarChart3" | "History" | "Cpu" | "Flame" | "Route" | "ShieldCheck" | "ScrollText" | "HeartPulse" | "FlaskConical" | "KeyRound" | "Settings2";
   description: string;
 }
 
@@ -17,6 +17,18 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     href: "/servers",
     iconName: "Server",
     description: "Backend node statuses and controls",
+  },
+  {
+    title: "Health",
+    href: "/health",
+    iconName: "HeartPulse",
+    description: "Probe results, transitions and failure reasons",
+  },
+  {
+    title: "Failure Simulation",
+    href: "/simulation",
+    iconName: "FlaskConical",
+    description: "Inject latency, errors and outages into backends",
   },
   {
     title: "Routing",
@@ -59,5 +71,17 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     href: "/activity",
     iconName: "ScrollText",
     description: "Audit log of administrative changes",
+  },
+  {
+    title: "Security",
+    href: "/security",
+    iconName: "KeyRound",
+    description: "Dashboard accounts, roles and credentials",
+  },
+  {
+    title: "System",
+    href: "/system",
+    iconName: "Settings2",
+    description: "Effective configuration and persistence status",
   },
 ];
