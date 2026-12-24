@@ -88,7 +88,7 @@ await test("first boot migrates and seeds the default configuration once", async
   assert.equal((await q("SELECT count(*)::int AS n FROM S.routing_rules"))[0].n, defaultRuleCount);
   assert.equal((await q("SELECT data FROM S.settings WHERE id = 'algorithm'"))[0].data.algorithm, "round-robin");
   assert.equal((await q("SELECT count(*)::int AS n FROM S.meta WHERE key = 'seeded'"))[0].n, 1);
-  assert.deepEqual((await q("SELECT version FROM S.schema_migrations")).map((r) => r.version), [1]);
+  assert.deepEqual((await q("SELECT version FROM S.schema_migrations")).map((r) => r.version), [1, 2]);
 });
 
 await test("admin changes are written with an audit row before the response", async () => {
@@ -102,7 +102,8 @@ await test("admin changes are written with an audit row before the response", as
   assert.equal((await q("SELECT data FROM S.settings WHERE id = 'algorithm'"))[0].data.algorithm, "least-connections");
 
   const [audit] = await q("SELECT * FROM S.audit_log ORDER BY id DESC LIMIT 1");
-  assert.equal(audit.actor, "tester");
+  // API-key callers are recorded as such, with the name they give
+  assert.equal(audit.actor, "api-key:tester");
   assert.equal(audit.outcome, "success");
   assert.equal(audit.route, "/api/dashboard/algorithm");
   assert.deepEqual(audit.changes[0].before, { algorithm: "round-robin" });
@@ -230,7 +231,7 @@ await test("finished load tests are kept and merged into the history", async () 
 
 await test("dashboard stream sends every topic on connect, then only changed topics", async () => {
   const ctrl = new AbortController();
-  const res = await fetch(`${LB}/stream`, { signal: ctrl.signal });
+  const res = await fetch(`${LB}/stream`, { signal: ctrl.signal, headers: { "x-api-key": KEY } });
   assert.equal(res.headers.get("content-type"), "text/event-stream; charset=utf-8");
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

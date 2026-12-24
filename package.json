@@ -12,6 +12,7 @@
     "test:ratelimit": "node tests/rateLimitTest.js",
     "test:proxy": "node tests/proxyStreamingTest.js",
     "test:control-plane": "node tests/controlPlaneTest.js",
+    "test:security": "node tests/securityTest.js",
     "test:integration": "npm --prefix backend-server run build && node tests/integrationTest.js",
     "start:backend:1": "cd backend-server && npm run start:1",
     "start:backend:2": "cd backend-server && npm run start:2",
@@ -22,7 +23,7 @@
     "docker:logs": "docker compose logs -f --tail=100",
     "docker:watch": "docker compose watch",
     "docker:smoke": "node scripts/compose-smoke.mjs",
-    "test:unit-all": "node tests/routingTest.js && node tests/reliabilityTest.js && node tests/strategyTest.js && node tests/loadTestEngineTest.js && node tests/rateLimitTest.js && node tests/proxyStreamingTest.js && node tests/controlPlaneTest.js",
+    "test:unit-all": "node tests/routingTest.js && node tests/reliabilityTest.js && node tests/strategyTest.js && node tests/loadTestEngineTest.js && node tests/rateLimitTest.js && node tests/proxyStreamingTest.js && node tests/controlPlaneTest.js && node tests/securityTest.js",
     "test:backend": "npm --prefix backend-server test"
   }
 }

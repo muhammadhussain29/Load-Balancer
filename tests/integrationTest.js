@@ -78,6 +78,17 @@ function makeRequest(url, options = {}, bodyData = null, timeoutMs = 10000) {
       headers: options.headers ? { ...options.headers } : {},
       timeout: timeoutMs
     };
+    // Management reads need credentials too: attach the admin key to dashboard reads
+    // that do not choose their own (mutations always state theirs explicitly)
+    const hasAuth = Object.keys(reqOptions.headers).some((h) => ["x-api-key", "authorization"].includes(h.toLowerCase()));
+    if (
+      !options.noAuth &&
+      !hasAuth &&
+      parsedUrl.pathname.startsWith("/api/dashboard") &&
+      ["GET", "HEAD"].includes(reqOptions.method)
+    ) {
+      reqOptions.headers["x-api-key"] = ADMIN_API_KEY;
+    }
 
     if (bodyData && !reqOptions.headers["Content-Type"]) {
       reqOptions.headers["Content-Type"] = "application/json";
@@ -974,6 +985,10 @@ async function runAllTests() {
       missingCredRes.data.success === false &&
       missingCredRes.data.message.toLowerCase().includes("unauthorized");
 
+    // G2: Management reads without credentials are rejected too (401)
+    const unauthRead = await makeRequest("http://localhost:9000/api/dashboard/servers", { noAuth: true });
+    const unauthReadRejected = unauthRead.statusCode === 401;
+
     // H: Invalid API credentials rejected (401)
     const invalidCredRes = await makeRequest(
       "http://localhost:9000/api/dashboard/servers/server-1/enable",
@@ -1018,6 +1033,7 @@ async function runAllTests() {
       metadataRejected &&
       allowedLocalAccepted &&
       missingCredRejected &&
+      unauthReadRejected &&
       invalidCredRejected &&
       validAuthAccepted &&
       pubProxyOk;
@@ -1025,7 +1041,7 @@ async function runAllTests() {
     record(
       "Test 13: Security Hotfix Verification & Vulnerability Hardening",
       t13Passed,
-      `SimBlocked(403):${directSimBlocked}, EncBlocked(403):${encSimBlocked}, TravBlocked(403):${travBlocked}, BadHost(400):${invalidHostRejected}, MetadataSSRF(400):${metadataRejected}, LocalhostAccepted(201):${allowedLocalAccepted}, MissingKey(401):${missingCredRejected}, InvalidKey(401):${invalidCredRejected}, AuthAccepted(200):${validAuthAccepted}, PublicProxyOk(200):${pubProxyOk}`
+      `SimBlocked(403):${directSimBlocked}, EncBlocked(403):${encSimBlocked}, TravBlocked(403):${travBlocked}, BadHost(400):${invalidHostRejected}, MetadataSSRF(400):${metadataRejected}, LocalhostAccepted(201):${allowedLocalAccepted}, MissingKey(401):${missingCredRejected}, UnauthRead(401):${unauthReadRejected}, InvalidKey(401):${invalidCredRejected}, AuthAccepted(200):${validAuthAccepted}, PublicProxyOk(200):${pubProxyOk}`
     );
 
     // -------------------------------------------------------------------------
