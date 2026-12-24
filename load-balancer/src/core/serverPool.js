@@ -45,6 +45,8 @@ class ServerPool {
       drainingStartedAt: null,
       pendingRemoval: false,
       lastHealthCheck: null,
+      lastProbe: null,
+      lastFailure: null,
       consecutiveFailures: 0,
       consecutiveSuccesses: 0
     }));
@@ -149,6 +151,8 @@ class ServerPool {
       drainingStartedAt: null,
       pendingRemoval: false,
       lastHealthCheck: null,
+      lastProbe: null,
+      lastFailure: null,
       consecutiveFailures: 0,
       consecutiveSuccesses: 0
     };
@@ -214,32 +218,21 @@ class ServerPool {
       throw new Error(`Server '${serverId}' not found`);
     }
 
-    if (!server.simulation) {
-      server.simulation = {
-        delay: 0,
-        failed: false,
-        failure_status: 500,
-        state: "normal"
-      };
-    }
-
-    if (simulationUpdates.delay !== undefined) {
-      server.simulation.delay = Math.max(0, parseInt(simulationUpdates.delay, 10) || 0);
-    }
-
-    if (simulationUpdates.failed !== undefined) {
-      server.simulation.failed = Boolean(simulationUpdates.failed);
-    }
-
-    if (simulationUpdates.failure_status !== undefined) {
-      server.simulation.failure_status = parseInt(simulationUpdates.failure_status, 10) || 500;
-    }
-
-    server.simulation.state = server.simulation.failed
-      ? "failed"
-      : server.simulation.delay > 0
-        ? "slow"
-        : "normal";
+    const sim = (server.simulation = {
+      delay: 0,
+      failed: false,
+      failure_status: 500,
+      failure_rate: 0,
+      down: false,
+      ...server.simulation
+    });
+    const u = simulationUpdates;
+    if (u.delay !== undefined) sim.delay = Math.max(0, parseInt(u.delay, 10) || 0);
+    if (u.failed !== undefined) sim.failed = Boolean(u.failed);
+    if (u.failure_status !== undefined) sim.failure_status = parseInt(u.failure_status, 10) || 500;
+    if (u.failure_rate !== undefined) sim.failure_rate = Math.min(100, Math.max(0, Number(u.failure_rate) || 0));
+    if (u.down !== undefined) sim.down = Boolean(u.down);
+    sim.state = sim.down ? "down" : sim.failed ? "failed" : sim.failure_rate > 0 ? "flaky" : sim.delay > 0 ? "slow" : "normal";
 
     return { ...server };
   }
@@ -444,9 +437,15 @@ class ServerPool {
    * @param {boolean} ok
    * @param {{ rise?: number, fall?: number, decisive?: boolean }} [options]
    */
-  recordHealthProbe(serverId, ok, { rise = config.healthCheck.rise, fall = config.healthCheck.fall, decisive = false } = {}) {
+  recordHealthProbe(
+    serverId,
+    ok,
+    { rise = config.healthCheck.rise, fall = config.healthCheck.fall, decisive = false, reason = null, latencyMs = null } = {}
+  ) {
     const server = this.servers.find((s) => s.server_id === serverId);
     if (!server) return null;
+    server.lastProbe = { ok, reason, latency_ms: latencyMs, at: new Date().toISOString() };
+    if (!ok) server.lastFailure = { reason, at: server.lastProbe.at };
 
     const firstProbe = server.lastHealthCheck === null;
     if (ok) {
@@ -463,11 +462,14 @@ class ServerPool {
     else if (server.healthy && server.consecutiveFailures >= fall) next = false;
     else if (!server.healthy && server.consecutiveSuccesses >= rise) next = true;
 
-    if (next !== server.healthy) this._applyHealth(server, next);
+    if (next !== server.healthy) {
+      this._applyHealth(server, next, reason);
+      this.onHealthTransition?.({ serverId, healthy: next, reason: next ? null : reason, latencyMs });
+    }
     return { ...server };
   }
 
-  _applyHealth(server, isHealthy) {
+  _applyHealth(server, isHealthy, reason = null) {
     const previousHealth = server.healthy;
     server.healthy = isHealthy;
     console.log(
@@ -477,7 +479,7 @@ class ServerPool {
     eventBus.emit(
       "server.health",
       `Server ${server.server_id} is now ${isHealthy ? "HEALTHY" : "UNHEALTHY"}`,
-      { server_id: server.server_id, healthy: isHealthy },
+      { server_id: server.server_id, healthy: isHealthy, ...(reason && !isHealthy ? { reason } : {}) },
       isHealthy ? "success" : "error"
     );
   }

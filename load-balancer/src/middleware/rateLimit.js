@@ -17,7 +17,9 @@ function isInternalTraffic(req) {
  */
 export async function rateLimitMiddleware(req, res, next) {
   const settings = rateLimiter.getSettings();
-  if (!settings.enabled || isInternalTraffic(req)) return next();
+  // Remembered for metrics: load-test traffic is excluded from the durable request log
+  req.lbInternal = isInternalTraffic(req);
+  if (!settings.enabled || req.lbInternal) return next();
 
   const started = performance.now();
   const clientIp = req.socket.remoteAddress || req.ip || "unknown";

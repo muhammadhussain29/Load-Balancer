@@ -1,4 +1,5 @@
 import http from "node:http";
+import { performance } from "node:perf_hooks";
 import { config } from "../config/servers.js";
 import { serverPool } from "../core/serverPool.js";
 
@@ -26,10 +27,19 @@ class HealthChecker {
   async checkServer(server, { decisive = false } = {}) {
     return new Promise((resolve) => {
       let settled = false;
-      const done = (ok) => {
+      const started = performance.now();
+      // reason: why a probe failed (timeout, connection error, status, body)
+      const done = (ok, reason = null) => {
         if (settled) return;
         settled = true;
-        this.pool.recordHealthProbe(server.server_id, ok, { rise: this.rise, fall: this.fall, decisive });
+        const latencyMs = Number((performance.now() - started).toFixed(2));
+        this.pool.recordHealthProbe(server.server_id, ok, {
+          rise: this.rise,
+          fall: this.fall,
+          decisive,
+          reason,
+          latencyMs
+        });
         resolve(ok);
       };
       const options = {
@@ -52,23 +62,23 @@ class HealthChecker {
           if (res.statusCode >= 200 && res.statusCode < 300) {
             try {
               const json = JSON.parse(body);
-              done(json.status === "healthy");
+              done(json.status === "healthy", json.status === "healthy" ? null : `reported status '${String(json.status).slice(0, 40)}'`);
             } catch {
-              done(false);
+              done(false, "invalid health response body");
             }
           } else {
-            done(false);
+            done(false, `HTTP ${res.statusCode}`);
           }
         });
       });
 
       req.on("timeout", () => {
+        done(false, `timeout after ${this.timeoutMs}ms`);
         req.destroy();
-        done(false);
       });
 
-      req.on("error", () => {
-        done(false);
+      req.on("error", (err) => {
+        done(false, err.code || err.message);
       });
 
       req.end();
