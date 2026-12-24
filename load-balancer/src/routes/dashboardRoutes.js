@@ -8,7 +8,7 @@ import { authController } from "../controllers/authController.js";
 import { systemController } from "../controllers/systemController.js";
 import { clusterController } from "../controllers/clusterController.js";
 import { controlPlane } from "../services/controlPlane.js";
-import { dashboardStream } from "../services/dashboardStream.js";
+import { collectTopics, dashboardStream } from "../services/dashboardStream.js";
 
 const router = Router();
 
@@ -32,6 +32,8 @@ router.use(controlPlane.middleware());
 
 // Live dashboard feed (Server-Sent Events): replaces client-side polling
 router.get("/stream", (req, res) => dashboardStream.handle(req, res));
+// The same topics in one response: the dashboard's polling fallback when streaming fails
+router.get("/snapshot", (req, res) => res.json({ success: true, message: "Snapshot", data: collectTopics() }));
 router.get("/audit", (req, res) => clusterController.getAudit(req, res));
 
 router.get("/auth/me", (req, res) => authController.me(req, res));
