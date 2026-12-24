@@ -125,6 +125,7 @@ const { serverPool } = await import("../load-balancer/src/core/serverPool.js");
 const { attachUpgradeHandler } = await import("../load-balancer/src/proxy/upgradeHandler.js");
 const { streamRegistry } = await import("../load-balancer/src/proxy/streamRegistry.js");
 const { metricsService } = await import("../load-balancer/src/services/metricsService.js");
+const { proxyAgent, streamAgent } = await import("../load-balancer/src/proxy/proxyHandler.js");
 const lb = http.createServer(createApp());
 attachUpgradeHandler(lb);
 const lbPort = await listen(lb);
@@ -304,6 +305,24 @@ await test("SSE: open streams are tracked per server and released on disconnect"
   req.destroy();
   await sleep(100);
   assert.equal(streamRegistry.getStats().active.sse, 0);
+});
+
+await test("SSE: event-stream requests use their own socket pool, not the keep-alive pool", async () => {
+  const pooled = () => Object.values(proxyAgent.sockets).reduce((n, list) => n + list.length, 0);
+  const streamed = () => Object.values(streamAgent.sockets).reduce((n, list) => n + list.length, 0);
+  const before = pooled();
+  const reqs = [];
+  for (let i = 0; i < 3; i++) {
+    const req = http.get(`${LB}/sse`, { agent: false, headers: { accept: "text/event-stream" } });
+    await new Promise((r) => req.once("response", r));
+    reqs.push(req);
+  }
+  await sleep(50);
+  assert.equal(streamed(), 3, "streams held by the stream agent");
+  assert.equal(pooled(), before, "keep-alive pool untouched");
+  for (const req of reqs) req.destroy();
+  await sleep(100);
+  assert.equal(streamed(), 0);
 });
 
 await test("Backend dying mid-response closes the client connection (no hang)", async () => {

@@ -44,6 +44,19 @@ export const proxyAgent = new http.Agent({
 });
 
 /**
+ * Separate pool for requests that ask for an event stream (Accept: text/event-stream).
+ * A stream holds its socket for minutes; keeping those out of proxyAgent means many open
+ * streams to one backend cannot starve its ordinary requests of pooled sockets.
+ */
+export const streamAgent = new http.Agent({
+  keepAlive: false,
+  maxSockets: config.connection?.proxyMaxStreamSockets || 1000
+});
+
+const wantsEventStream = (req) =>
+  typeof req.headers.accept === "string" && req.headers.accept.includes("text/event-stream");
+
+/**
  * Filter hop-by-hop and sensitive headers from an object of headers.
  * Also enforces RFC 7230 §6.1 removal of headers listed in the Connection token.
  *
@@ -384,7 +397,7 @@ export function handleProxyRequest(req, res) {
       path: targetUrl,
       method: req.method,
       headers: outgoingHeaders,
-      agent: proxyAgent,
+      agent: wantsEventStream(req) ? streamAgent : proxyAgent,
       // Resolved addresses are re-validated on every new connection (DNS rebinding)
       lookup: safeLookup,
       timeout: remainingTime

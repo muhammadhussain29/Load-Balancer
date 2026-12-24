@@ -180,6 +180,8 @@ export const config = {
     proxyKeepAliveMsecs: parseInt(process.env.PROXY_KEEPALIVE_MSECS || "5000", 10),
     proxyMaxSockets: parseInt(process.env.PROXY_MAX_SOCKETS || "100", 10),
     proxyMaxFreeSockets: parseInt(process.env.PROXY_MAX_FREE_SOCKETS || "20", 10),
+    // Upper bound of concurrent proxied event streams per backend (separate pool)
+    proxyMaxStreamSockets: parseInt(process.env.PROXY_MAX_STREAM_SOCKETS || "1000", 10),
     proxyConnectTimeoutMs: parseInt(process.env.PROXY_CONNECT_TIMEOUT_MS || "2000", 10)
   },
   // Shared state (rate-limit buckets, cluster event bus). Optional: everything degrades
