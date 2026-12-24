@@ -11,6 +11,8 @@ import { isProtectedInternalPath } from "../utils/pathSecurity.js";
 import { errorResponse } from "../utils/response.js";
 import { routeRuleEngine } from "../routing/routeRuleEngine.js";
 import { INTERNAL_TRAFFIC_HEADER } from "../utils/internalToken.js";
+import { retryBudget, retryDelayMs } from "./retryBudget.js";
+import { safeLookup } from "../utils/ssrfValidator.js";
 import { ReplayableBody } from "./replayableBody.js";
 import { streamRegistry } from "./streamRegistry.js";
 
@@ -180,6 +182,7 @@ export function handleProxyRequest(req, res) {
       requestId,
       method: req.method,
       path: targetUrl,
+      internal: Boolean(req.lbInternal),
       serverId: null,
       port: null,
       statusCode,
@@ -201,6 +204,35 @@ export function handleProxyRequest(req, res) {
   const maxRetries = config.retry?.maxRetries ?? 2;
   const attemptedServerIds = new Set();
   let attempt = 0;
+  retryBudget.recordRequest();
+  let clientGone = false;
+  res.once("close", () => {
+    clientGone = true;
+  });
+
+  /**
+   * Schedules the next attempt after a jittered backoff, if the retry budget and the
+   * overall deadline allow it. @returns {boolean} whether a retry was scheduled
+   */
+  const scheduleRetry = (reason) => {
+    const delay = retryDelayMs(attempt + 1);
+    if (performance.now() - startTime + delay >= overallTimeoutMs - 150) return false;
+    if (!retryBudget.tryAcquire()) {
+      console.warn(`[LB] [${requestId}] Retry budget exhausted; not retrying (${reason}).`);
+      return false;
+    }
+    attempt++;
+    metricsService.recordRetry();
+    console.warn(
+      `[LB] [${requestId}] ${reason}. Retrying on alternate backend in ${delay}ms (attempt ${attempt}/${maxRetries})...`
+    );
+    const run = () => {
+      if (!clientGone) dispatchAttempt();
+    };
+    if (delay > 0) setTimeout(run, delay);
+    else run();
+    return true;
+  };
 
   const maxBodyBytes = config.proxy.maxBodyBytes ?? 10 * 1024 * 1024;
   const rejectTooLarge = () => {
@@ -209,6 +241,7 @@ export function handleProxyRequest(req, res) {
       requestId,
       method: req.method,
       path: targetUrl,
+      internal: Boolean(req.lbInternal),
       serverId: null,
       port: null,
       statusCode,
@@ -256,6 +289,7 @@ export function handleProxyRequest(req, res) {
         requestId,
         method: req.method,
         path: targetUrl,
+      internal: Boolean(req.lbInternal),
         serverId: null,
         port: null,
         statusCode,
@@ -296,6 +330,7 @@ export function handleProxyRequest(req, res) {
         requestId,
         method: req.method,
         path: targetUrl,
+      internal: Boolean(req.lbInternal),
         serverId: null,
         port: null,
         statusCode,
@@ -350,6 +385,8 @@ export function handleProxyRequest(req, res) {
       method: req.method,
       headers: outgoingHeaders,
       agent: proxyAgent,
+      // Resolved addresses are re-validated on every new connection (DNS rebinding)
+      lookup: safeLookup,
       timeout: remainingTime
     };
 
@@ -394,15 +431,11 @@ export function handleProxyRequest(req, res) {
         isRetryableStatus({ statusCode, method: req.method, bodyReplayable: body.replayable }) &&
         attempt < maxRetries &&
         serverPool.getEligibleServers({ excludeServerIds: attemptedServerIds }).length > 0 &&
-        performance.now() - startTime < overallTimeoutMs - 150
+        performance.now() - startTime < overallTimeoutMs - 150 &&
+        scheduleRetry(`${backend.server_id} answered ${statusCode}`)
       ) {
         backendRes.resume(); // discard this response and free the socket
-        attempt++;
-        metricsService.recordRetry();
-        console.warn(
-          `[LB] [${requestId}] ${backend.server_id} answered ${statusCode}. Retrying on alternate backend (attempt ${attempt}/${maxRetries})...`
-        );
-        return dispatchAttempt();
+        return;
       }
 
       const responseHeaders = filterHeaders(backendRes.headers);
@@ -411,7 +444,10 @@ export function handleProxyRequest(req, res) {
       responseHeaders["x-target-group"] = routingDecision.targetGroup;
       responseHeaders["x-lb-instance"] = config.instanceId;
       if (routingDecision.matchedRule) {
-        responseHeaders["x-matched-rule"] = routingDecision.matchedRule.id;
+        // Ids are validated on write; guard against legacy stored values anyway
+        if (/^[\w.-]{1,64}$/.test(routingDecision.matchedRule.id)) {
+          responseHeaders["x-matched-rule"] = routingDecision.matchedRule.id;
+        }
       }
       if (routingDecision.canary) {
         responseHeaders["x-canary"] = routingDecision.canary;
@@ -457,6 +493,7 @@ export function handleProxyRequest(req, res) {
           requestId,
           method: req.method,
           path: targetUrl,
+      internal: Boolean(req.lbInternal),
           serverId: backend.server_id,
           port: backend.port,
           statusCode,
@@ -559,13 +596,14 @@ export function handleProxyRequest(req, res) {
         serverPool.getEligibleServers({ excludeServerIds: attemptedServerIds }).length > 0;
       const budgetRemaining = performance.now() - startTime < overallTimeoutMs - 150;
 
-      if (retryEligible && attempt < maxRetries && hasAlternate && budgetRemaining) {
-        attempt++;
-        metricsService.recordRetry();
-        console.warn(
-          `[LB] [${requestId}] Error proxying to ${backend.server_id}: ${err.message}. Retrying on alternate backend (attempt ${attempt}/${maxRetries})...`
-        );
-        return dispatchAttempt();
+      if (
+        retryEligible &&
+        attempt < maxRetries &&
+        hasAlternate &&
+        budgetRemaining &&
+        scheduleRetry(`Error proxying to ${backend.server_id}: ${err.message}`)
+      ) {
+        return;
       }
 
       // No retry possible: finalize error response
@@ -581,6 +619,7 @@ export function handleProxyRequest(req, res) {
         requestId,
         method: req.method,
         path: targetUrl,
+      internal: Boolean(req.lbInternal),
         serverId: backend.server_id,
         port: backend.port,
         statusCode,
