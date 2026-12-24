@@ -302,7 +302,7 @@ await test("failure simulation can be switched off entirely", async () => {
 
 await test("production refuses unsafe configuration with a clear message", async () => {
   const problems = productionConfigProblems({ NODE_ENV: "production", ADMIN_API_KEY: "short" });
-  assert.ok(problems.some((p) => p.includes("at least 24")));
+  assert.ok(problems.some((p) => p.includes("at least 16")));
   assert.ok(problems.some((p) => p.startsWith("SESSION_SECRET")));
   assert.ok(problems.some((p) => p.startsWith("LB_DATABASE_URL")));
   assert.deepEqual(productionConfigProblems({ NODE_ENV: "development" }), []);

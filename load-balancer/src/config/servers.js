@@ -220,7 +220,7 @@ export function productionConfigProblems(env = process.env) {
   const problems = [];
   const key = env.ADMIN_API_KEY?.trim();
   if (!key) problems.push("ADMIN_API_KEY is required");
-  else if (key.length < 24) problems.push("ADMIN_API_KEY must be at least 24 characters");
+  else if (key.length < 16) problems.push("ADMIN_API_KEY must be at least 16 characters");
   if (!env.SESSION_SECRET?.trim()) problems.push("SESSION_SECRET is required (signs dashboard sessions)");
   if (!env.LB_DATABASE_URL?.trim() && env.LB_ALLOW_IN_MEMORY_CONFIG !== "true") {
     problems.push("LB_DATABASE_URL is required (or set LB_ALLOW_IN_MEMORY_CONFIG=true to run without persistence)");

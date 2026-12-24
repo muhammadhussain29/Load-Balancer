@@ -1,5 +1,6 @@
 # Nexus Load Balancer — full stack
 #   docker compose up -d --build     → http://localhost:3000 (dashboard), http://localhost:9000 (load balancer)
+#   Management API (credentials required): http://127.0.0.1:9100/api/dashboard (bound to localhost only)
 name: nexus
 
 x-backend: &backend
@@ -33,6 +34,9 @@ x-backend-env: &backend-env
   REDIS_URL: redis://redis:6379/0
   CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-60}
   WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set WEBHOOK_SECRET in .env}
+  # Failure injection for the dashboard's simulation page (a demo/testing feature)
+  SIMULATION_ENABLED: ${SIMULATION_ENABLED:-true}
+  SIMULATION_TOKEN: ${SIMULATION_TOKEN:?Set SIMULATION_TOKEN in .env}
 
 services:
   postgres:
@@ -111,9 +115,13 @@ services:
     restart: unless-stopped
     networks: [internal]
     ports:
+      # Public data plane
       - "${LB_PORT:-9000}:9000"
+      # Management plane: localhost only (the dashboard reaches it on the internal network)
+      - "127.0.0.1:${LB_ADMIN_PORT:-9100}:9100"
     environment: &lb-env
       PORT: "9000"
+      ADMIN_PORT: "9100"
       LB_INSTANCE_ID: lb-1
       # Headroom for DNS lookups (backends, Redis) that run on libuv's thread pool
       UV_THREADPOOL_SIZE: "16"
@@ -124,6 +132,13 @@ services:
       RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-200}
       RATE_LIMIT_REFILL_PER_SEC: ${RATE_LIMIT_REFILL_PER_SEC:-100}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set (copy .env.example to .env)}
+      # Signs dashboard sessions (shared by replicas so a session works on either)
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set (see .env.example)}
+      # First dashboard administrator, created once when no account exists
+      DASHBOARD_ADMIN_USERNAME: ${DASHBOARD_ADMIN_USERNAME:-admin}
+      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:-}
+      SIMULATION_ENABLED: ${SIMULATION_ENABLED:-true}
+      SIMULATION_TOKEN: ${SIMULATION_TOKEN:?Set SIMULATION_TOKEN in .env}
       AFFINITY_SECRET: ${AFFINITY_SECRET:-}
       # id:host:port — ids stay server-N so the seeded routing groups resolve
       BACKEND_SERVERS: server-1:backend-1:8000,server-2:backend-2:8000,server-3:backend-3:8000
@@ -152,6 +167,7 @@ services:
     profiles: [ha]
     ports:
       - "${LB2_PORT:-9001}:9000"
+      - "127.0.0.1:${LB2_ADMIN_PORT:-9101}:9100"
     environment:
       <<: *lb-env
       LB_INSTANCE_ID: lb-2
@@ -165,8 +181,9 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
-      LOAD_BALANCER_URL: http://load-balancer:9000/api
-      ADMIN_API_KEY: ${ADMIN_API_KEY}
+      # Management port; the BFF forwards each signed-in user's session (no shared key)
+      LOAD_BALANCER_URL: http://load-balancer:9100/api
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     depends_on:
       load-balancer: { condition: service_healthy }
     develop:
