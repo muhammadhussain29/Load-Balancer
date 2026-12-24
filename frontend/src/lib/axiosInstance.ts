@@ -1,4 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
+import { redirectToLogin } from "@/lib/auth/SessionProvider";
 
 /**
  * Base URL for the Load Balancer backend API.
@@ -36,6 +37,8 @@ axiosInstance.interceptors.response.use(
     return response;
   },
   (error: AxiosError) => {
+    // Session expired or revoked: go to the sign-in page
+    if (error.response?.status === 401) redirectToLogin();
     // Standardize error messaging
     const message =
       (error.response?.data as { message?: string })?.message ||

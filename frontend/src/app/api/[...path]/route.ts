@@ -1,45 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
-
-const LB_BASE_URL = process.env.LOAD_BALANCER_URL || "http://localhost:9000/api";
-const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
-
+import { clearSessionCookie, isCrossSite, jsonError, LB_BASE_URL, SESSION_COOKIE } from "@/lib/server/session";
 
 /**
- * Backend-For-Frontend (BFF) Proxy Route Handler.
- * Routes client-side browser requests to the Load Balancer on port 9000,
- * injecting server-side administrative credentials without exposing them in the client bundle.
+ * Backend-for-Frontend proxy: browser calls to /api/* go to the load balancer's
+ * management API with the user's session (from the HttpOnly cookie) as a bearer token.
+ * Browser cookies and any credentials the browser tries to send are not forwarded.
+ * The session is checked here, not only in proxy.ts, so no request reaches the load
+ * balancer without one.
  */
-async function handleBffRequest(
-  req: NextRequest,
-  context: { params: Promise<{ path: string[] }> }
-) {
+const FORWARDED_REQUEST_HEADERS = ["accept", "content-type", "x-client", "last-event-id", "user-agent"];
+
+async function handleBffRequest(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  const pathStr = (path || []).join("/");
-  const search = req.nextUrl.search || "";
-  const targetUrl = `${LB_BASE_URL}/${pathStr}${search}`;
-
-  const forwardHeaders = new Headers();
-
-  // Forward client request headers, excluding hop-by-hop & host
-  req.headers.forEach((value, key) => {
-    const lowerKey = key.toLowerCase();
-    if (
-      lowerKey !== "host" &&
-      lowerKey !== "content-length" &&
-      lowerKey !== "connection"
-    ) {
-      forwardHeaders.set(key, value);
-    }
-  });
-
-  // Inject server-side secret API key (kept strictly out of browser bundle)
-  if (ADMIN_API_KEY && !forwardHeaders.has("x-api-key")) {
-    forwardHeaders.set("x-api-key", ADMIN_API_KEY);
-  }
-  // Recorded in the load balancer's audit log (real user identities arrive with dashboard auth)
-  forwardHeaders.set("x-admin-actor", "dashboard");
-
   const method = req.method;
+  if (method !== "GET" && method !== "HEAD" && isCrossSite(req)) {
+    return jsonError("Cross-site request rejected", 403);
+  }
+  const token = req.cookies.get(SESSION_COOKIE)?.value;
+  if (!token) return jsonError("Not signed in", 401);
+
+  const targetUrl = `${LB_BASE_URL}/${(path || []).map(encodeURIComponent).join("/")}${req.nextUrl.search || ""}`;
+  const forwardHeaders = new Headers();
+  for (const name of FORWARDED_REQUEST_HEADERS) {
+    const value = req.headers.get(name);
+    if (value) forwardHeaders.set(name, value);
+  }
+  forwardHeaders.set("authorization", `Bearer ${token}`);
+
   const init: RequestInit = {
     method,
     headers: forwardHeaders,
@@ -47,17 +34,9 @@ async function handleBffRequest(
     // Closing the browser tab aborts the upstream request (ends long-lived streams)
     signal: req.signal,
   };
-
-  // Attach body for mutating requests
   if (method !== "GET" && method !== "HEAD") {
-    try {
-      const bodyBytes = await req.arrayBuffer();
-      if (bodyBytes.byteLength > 0) {
-        init.body = bodyBytes;
-      }
-    } catch {
-      // Body absent or empty
-    }
+    const bodyBytes = await req.arrayBuffer().catch(() => new ArrayBuffer(0));
+    if (bodyBytes.byteLength > 0) init.body = bodyBytes;
   }
 
   try {
@@ -77,31 +56,26 @@ async function handleBffRequest(
     }
 
     const responseBody = await lbResponse.arrayBuffer();
-
     const responseHeaders = new Headers();
     lbResponse.headers.forEach((value, key) => {
-      // Omit transfer-encoding to avoid duplicate chunking errors in Next.js
-      if (key.toLowerCase() !== "transfer-encoding") {
+      const k = key.toLowerCase();
+      // Transfer framing is Next's job; never pass cookies from upstream
+      if (k !== "transfer-encoding" && k !== "set-cookie" && k !== "content-encoding" && k !== "content-length") {
         responseHeaders.set(key, value);
       }
     });
-
-    return new NextResponse(responseBody, {
+    const out = new NextResponse(responseBody, {
       status: lbResponse.status,
       statusText: lbResponse.statusText,
       headers: responseHeaders,
     });
+    // An expired or revoked session: drop the cookie so the next navigation goes to /login
+    if (lbResponse.status === 401) clearSessionCookie(out);
+    return out;
   } catch (err: unknown) {
-    const errorMessage =
-      err instanceof Error ? err.message : "Load Balancer connection failed";
-    return NextResponse.json(
-      {
-        success: false,
-        message: `BFF Proxy Error: ${errorMessage}`,
-        data: null,
-      },
-      { status: 502 }
-    );
+    if (req.signal.aborted) return new Response(null, { status: 499 });
+    const errorMessage = err instanceof Error ? err.message : "Load Balancer connection failed";
+    return NextResponse.json({ success: false, message: `BFF Proxy Error: ${errorMessage}`, data: null }, { status: 502 });
   }
 }
 
@@ -110,4 +84,3 @@ export const POST = handleBffRequest;
 export const PUT = handleBffRequest;
 export const DELETE = handleBffRequest;
 export const PATCH = handleBffRequest;
-export const OPTIONS = handleBffRequest;
