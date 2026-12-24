@@ -330,6 +330,8 @@ await test("retry budget caps retries at the configured share of traffic, with a
     assert.ok(d >= 25 && d < 75, `jittered delay ${d}`);
   }
   assert.equal(retryDelayMs(1, 0), 0);
+  assert.equal(retryDelayMs(2, 25, () => 0.9999999), 74, "upper bound stays exclusive");
+  assert.equal(retryDelayMs(2, 25, () => 0), 25);
 });
 
 await test("a cluster where every backend fails does not trigger a retry storm", async () => {

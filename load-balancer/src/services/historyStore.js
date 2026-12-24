@@ -65,7 +65,7 @@ export class HistoryStore {
   async stop() {
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
-    await Promise.allSettled([this.flushRequests(), this.flushRollups()]);
+    await Promise.allSettled([this.flushRequests(), this.flushRollups(), this.flushHealth()]);
   }
 
   // ------------------------------------------------------------ recording (sync, O(1))
@@ -191,7 +191,17 @@ export class HistoryStore {
     }
   }
 
-  async flushHealth() {
+  /**
+   * Health writes are chained: concurrent inserts on different pool connections could
+   * otherwise commit out of order, and a reader could miss a write still in flight.
+   * writeHealth never rejects, so the chain never breaks.
+   */
+  flushHealth() {
+    this.healthFlush = (this.healthFlush || Promise.resolve()).then(() => this.writeHealth());
+    return this.healthFlush;
+  }
+
+  async writeHealth() {
     if (!this.enabled || this.health.length === 0) return;
     const rows = this.health.splice(0);
     const col = (fn) => rows.map(fn);

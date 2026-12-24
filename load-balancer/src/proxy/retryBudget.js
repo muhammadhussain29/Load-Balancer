@@ -78,5 +78,5 @@ export const retryBudget = new RetryBudget({
 /** Jittered linear backoff before retry number `attempt` (1-based): base·attempt·[0.5, 1.5). */
 export function retryDelayMs(attempt, baseMs = config.retry.backoffBaseMs, random = Math.random) {
   if (!baseMs) return 0;
-  return Math.round(baseMs * attempt * (0.5 + random()));
+  return Math.floor(baseMs * attempt * (0.5 + random()));
 }
