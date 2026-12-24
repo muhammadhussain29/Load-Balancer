@@ -8,7 +8,7 @@
     "test:routing": "node tests/routingTest.js",
     "test:reliability": "node tests/reliabilityTest.js",
     "test:unit": "node tests/strategyTest.js",
-    "test:load": "node tests/loadTestEngineTest.js",
+    "test:load": "node tests/load/algorithmLoadSuite.mjs",
     "test:ratelimit": "node tests/rateLimitTest.js",
     "test:proxy": "node tests/proxyStreamingTest.js",
     "test:control-plane": "node tests/controlPlaneTest.js",
