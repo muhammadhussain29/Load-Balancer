@@ -8,7 +8,7 @@
     "test:routing": "node tests/routingTest.js",
     "test:reliability": "node tests/reliabilityTest.js",
     "test:unit": "node tests/strategyTest.js",
-    "test:load": "node tests/load/algorithmLoadSuite.mjs",
+    "test:load": "node tests/loadTestEngineTest.js",
     "test:ratelimit": "node tests/rateLimitTest.js",
     "test:proxy": "node tests/proxyStreamingTest.js",
     "test:control-plane": "node tests/controlPlaneTest.js",
@@ -24,6 +24,7 @@
     "docker:watch": "docker compose watch",
     "docker:smoke": "node scripts/compose-smoke.mjs",
     "test:unit-all": "node tests/routingTest.js && node tests/reliabilityTest.js && node tests/strategyTest.js && node tests/loadTestEngineTest.js && node tests/rateLimitTest.js && node tests/proxyStreamingTest.js && node tests/controlPlaneTest.js && node tests/securityTest.js",
-    "test:backend": "npm --prefix backend-server test"
+    "test:backend": "npm --prefix backend-server test",
+    "test:load-suite": "node tests/load/algorithmLoadSuite.mjs"
   }
 }
