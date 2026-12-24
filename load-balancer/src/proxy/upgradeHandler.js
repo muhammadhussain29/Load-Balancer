@@ -1,4 +1,5 @@
 import http from "node:http";
+import { safeLookup } from "../utils/ssrfValidator.js";
 import crypto from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { config } from "../config/servers.js";
@@ -156,6 +157,7 @@ export async function handleUpgrade(req, socket, head) {
       method: "GET",
       headers,
       agent: false, // never put an upgraded socket back into the keep-alive pool
+      lookup: safeLookup,
       timeout: handshakeTimeoutMs
     });
 
@@ -190,7 +192,9 @@ export async function handleUpgrade(req, socket, head) {
         "x-target-group": decision.targetGroup,
         "x-lb-instance": config.instanceId
       });
-      if (decision.matchedRule) outHeaders["x-matched-rule"] = decision.matchedRule.id;
+      if (decision.matchedRule && /^[\w.-]{1,64}$/.test(decision.matchedRule.id)) {
+        outHeaders["x-matched-rule"] = decision.matchedRule.id;
+      }
       if (decision.canary) outHeaders["x-canary"] = decision.canary;
       if (decision.cookieToSet) {
         const existing = outHeaders["set-cookie"];

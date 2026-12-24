@@ -1,5 +1,6 @@
 import net from "node:net";
 import dns from "node:dns/promises";
+import dnsCallback from "node:dns";
 import { config } from "../config/servers.js";
 
 // Prohibited cloud metadata hostnames
@@ -245,4 +246,29 @@ export async function validateBackendHost(rawHost) {
   }
 
   return { valid: true };
+}
+
+/**
+ * Drop-in `lookup` for outgoing backend connections. Re-checks every resolved address at
+ * connect time, so a hostname that passed registration cannot later be re-pointed (DNS
+ * rebinding) at a metadata or link-local address.
+ */
+export function safeLookup(hostname, options, callback) {
+  if (typeof options === "function") {
+    callback = options;
+    options = {};
+  }
+  dnsCallback.lookup(hostname, options, (err, address, family) => {
+    if (err) return callback(err);
+    const list = Array.isArray(address) ? address : [{ address, family }];
+    for (const record of list) {
+      const check = checkProhibitedIp(record.address);
+      if (check.isProhibited) {
+        const blocked = new Error(`Connection to ${hostname} (${record.address}) blocked: ${check.reason}`);
+        blocked.code = "EPROHIBITED";
+        return callback(blocked);
+      }
+    }
+    return callback(null, address, family);
+  });
 }

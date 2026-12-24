@@ -365,6 +365,14 @@ export class RouteRuleEngine {
     if (!name || typeof name !== "string" || !name.trim()) {
       throw new Error("Rule name is required");
     }
+    // Names are shown in the dashboard and logs: printable text only, bounded length
+    if (name.trim().length > 100 || /[\u0000-\u001f\u007f]/.test(name)) {
+      throw new Error("Rule name must be at most 100 printable characters");
+    }
+    // Rule ids are echoed in the x-matched-rule response header
+    if (ruleData.id !== undefined && (typeof ruleData.id !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(ruleData.id.trim()))) {
+      throw new Error("Rule id may only contain letters, digits, '.', '_' and '-' (max 64)");
+    }
 
     const parsedPriority = parseInt(priority, 10);
     if (isNaN(parsedPriority) || parsedPriority < 1 || parsedPriority > 10000) {
