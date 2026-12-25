@@ -126,7 +126,7 @@ classDiagram
 
 ### 2.2 Strict Decoupling of Proxy Handler
 
-[`load-balancer/src/proxy/proxyHandler.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/proxy/proxyHandler.js) contains **zero algorithm-specific branching**. It extracts the client request context and delegates target selection to the `strategyManager`:
+[`load-balancer/src/proxy/proxyHandler.js`](../load-balancer/src/proxy/proxyHandler.js) contains **zero algorithm-specific branching**. It extracts the client request context and delegates target selection to the `strategyManager`:
 
 ```javascript
 // Extract client request context
@@ -453,7 +453,7 @@ $$\text{selectedServer} = \text{BinarySearchCeil}(\text{Ring}, \text{FNV-1a}(\te
 
 ## 6. Frontend Dashboard Upgrade
 
-The Next.js App Router Algorithms page ([`frontend/src/app/(dashboard)/algorithms/page.tsx`](file:///C:/00%20Muhammad%20Hussain/load-balancer/frontend/src/app/(dashboard)/algorithms/page.tsx)) was upgraded:
+The Next.js App Router Algorithms page ([`frontend/src/app/(dashboard)/algorithms/page.tsx`](../frontend/src/app/(dashboard)/algorithms/page.tsx)) was upgraded:
 
 1. **Active Strategy Highlight**: A hero summary card shows the currently active strategy in production with its selection model and complexity metrics.
 2. **Visual Strategy Grid**: Displays interactive cards for all eight algorithms containing:

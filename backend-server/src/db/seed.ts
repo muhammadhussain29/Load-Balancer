@@ -4,7 +4,11 @@
  *
  *   node dist/db/seed.js          # seed only if the database is empty
  *   node dist/db/seed.js --reset  # wipe all data and reseed
+ *
+ * Account passwords come from SEED_ADMIN_PASSWORD and SEED_CUSTOMER_PASSWORD. When one is
+ * unset, a random password is generated and printed once.
  */
+import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { OrderStatus } from "../generated/prisma/enums.js";
 import { db, disconnectDatabase } from "../lib/prisma.js";
@@ -95,9 +99,11 @@ async function main() {
   }
 
   // Users
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || randomBytes(12).toString("base64url");
+  const customerPassword = process.env.SEED_CUSTOMER_PASSWORD || randomBytes(12).toString("base64url");
   const [adminHash, customerHash] = await Promise.all([
-    bcrypt.hash("Admin123!", 10),
-    bcrypt.hash("Password123!", 10),
+    bcrypt.hash(adminPassword, 10),
+    bcrypt.hash(customerPassword, 10),
   ]);
   await prisma.user.create({
     data: { email: "admin@nexus.dev", name: "Nexus Admin", passwordHash: adminHash, role: "ADMIN" },
@@ -196,7 +202,14 @@ async function main() {
     `[seed] Created 1 admin, ${customers.length} customers, ${Object.keys(CATALOGUE).length} categories, ` +
       `${products.length} products, ${orderCount} orders, ${reviewCount} reviews.`,
   );
-  console.log("[seed] Login: admin@nexus.dev / Admin123!  ·  customer1@nexus.dev / Password123!");
+  // Only generated passwords are printed; configured ones never reach the logs
+  const shown = (configured: string | undefined, generated: string, name: string) =>
+    configured ? `(from ${name})` : generated;
+  console.log(
+    `[seed] Login: admin@nexus.dev / ${shown(process.env.SEED_ADMIN_PASSWORD, adminPassword, "SEED_ADMIN_PASSWORD")}` +
+      `  ·  customer1..${customers.length}@nexus.dev / ` +
+      shown(process.env.SEED_CUSTOMER_PASSWORD, customerPassword, "SEED_CUSTOMER_PASSWORD"),
+  );
 }
 
 main()

@@ -11,7 +11,7 @@ export const registerBody = z
 export const loginBody = z
   .object({
     email: z.string().email().toLowerCase().openapi({ example: "admin@nexus.dev" }),
-    password: z.string().min(1).openapi({ example: "Admin123!" }),
+    password: z.string().min(1).openapi({ example: "your-password" }),
   })
   .openapi("LoginRequest");
 

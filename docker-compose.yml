@@ -28,7 +28,7 @@ x-backend: &backend
 
 x-backend-env: &backend-env
   PORT: "8000"
-  DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@postgres:5432/nexus
+  DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/nexus
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (copy .env.example to .env)}
   LOG_LEVEL: ${BACKEND_LOG_LEVEL:-info}
   REDIS_URL: redis://redis:6379/0
@@ -45,7 +45,7 @@ services:
     networks: [internal]
     environment:
       POSTGRES_USER: nexus
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: nexus
     ports:
       # Published for local development and the backend test suite
@@ -84,7 +84,10 @@ services:
     image: nexus/backend-migrate:local
     networks: [internal]
     environment:
-      DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@postgres:5432/nexus
+      DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/nexus
+      # Demo account passwords; when empty, random ones are generated and printed once
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:-}
     depends_on:
       postgres: { condition: service_healthy }
     restart: "no"
@@ -127,7 +130,7 @@ services:
       UV_THREADPOOL_SIZE: "16"
       REDIS_URL: redis://redis:6379/0
       # Control plane (servers, groups, rules, algorithm) + audit log, schema lb_config
-      LB_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@postgres:5432/nexus
+      LB_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/nexus
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-200}
       RATE_LIMIT_REFILL_PER_SEC: ${RATE_LIMIT_REFILL_PER_SEC:-100}

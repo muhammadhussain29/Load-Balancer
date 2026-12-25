@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary
 
-Following the comprehensive Phase 0–8 technical audit documented in [`docs/PROJECT_AUDIT_REPORT.md`](file:///C:/00%20Muhammad%20Hussain/load-balancer/docs/PROJECT_AUDIT_REPORT.md), critical security vulnerabilities and hardening deficiencies were remediated prior to proceeding with major algorithmic features.
+Following the comprehensive Phase 0–8 technical audit documented in an internal audit, critical security vulnerabilities and hardening deficiencies were remediated prior to proceeding with major algorithmic features.
 
 All remediations were implemented strictly within the existing Node.js, Express.js, and Next.js App Router architecture without external proxy dependencies, without changing project technology stacks, and with zero regression across all existing phases and test suites.
 
@@ -34,21 +34,21 @@ All remediations were implemented strictly within the existing Node.js, Express.
   - Path traversal sequences: `/api/../_simulation`, `/%2e%2e/_simulation`, `/foo/..%2f_simulation`, `/\\_simulation`
   - Subpaths: `/_simulation/status`, `/_internal`
 * **Remediation**:
-  - Implemented [`load-balancer/src/utils/pathSecurity.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/utils/pathSecurity.js):
+  - Implemented [`load-balancer/src/utils/pathSecurity.js`](../load-balancer/src/utils/pathSecurity.js):
     1. Strips absolute URL protocol/host, query strings, and hash fragments.
     2. Collapses leading slash/backslash variations (`//` -> `/`).
     3. Decodes percent-encoding iteratively up to 5 rounds (defeating double-encoding tricks like `%252e%252e`).
     4. Normalizes backslashes to forward slashes.
     5. Resolves directory traversal using POSIX path normalization (`path.posix.normalize`).
     6. Rejects any normalized path beginning with `/_` or containing root `_` segments with HTTP 403 Forbidden and standardized envelope `{ success: false, message: "Access denied: internal path is protected", data: null }`.
-  - Mounted the guard directly at entry of `handleProxyRequest` in [`load-balancer/src/proxy/proxyHandler.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/proxy/proxyHandler.js).
+  - Mounted the guard directly at entry of `handleProxyRequest` in [`load-balancer/src/proxy/proxyHandler.js`](../load-balancer/src/proxy/proxyHandler.js).
 
 ---
 
 ### Finding 2: Server-Side Request Forgery (SSRF) in Dynamic Server Registration (MEDIUM)
 * **Vulnerability**: `POST /api/dashboard/servers` and `PUT /api/dashboard/servers/:serverId` accepted arbitrary string values for `host` without validating protocol schemes, network ranges, or internal cloud metadata addresses. An attacker could register AWS/GCP/Azure IMDS addresses (`169.254.169.254`), Alibaba metadata (`100.100.100.200`), or internal intranet hosts to coerce the load balancer's health checker and proxy into issuing requests to unauthorized internal systems.
 * **Remediation**:
-  - Implemented [`load-balancer/src/utils/ssrfValidator.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/utils/ssrfValidator.js):
+  - Implemented [`load-balancer/src/utils/ssrfValidator.js`](../load-balancer/src/utils/ssrfValidator.js):
     1. **Scheme Rejection**: Rejects any URL protocol prefix (`http://`, `https://`, `ftp://`, `file://`, `gopher://`, etc.).
     2. **Character & Delimiter Sanitization**: Rejects paths, query strings, fragments, credentials, and backslashes (`/`, `?`, `#`, `@`, `\`, `%`).
     3. **Port Isolation**: Rejects embedded port notations (e.g. `localhost:8001`) in the `host` field, mandating explicit integer validation in the dedicated `port` field.
@@ -61,14 +61,14 @@ All remediations were implemented strictly within the existing Node.js, Express.
     5. **Metadata Hostname Blocking**: Explicitly rejects `metadata.google.internal`, `metadata`, `instance-data`, and `metadata.azure.com`.
     6. **Configurable Host Allowlist**: Enforces `ALLOWED_BACKEND_HOSTS` (defaults to local environment: `localhost, 127.0.0.1, ::1`).
     7. **DNS Resolution Verification**: Resolves non-IP hostnames via `dns.promises.lookup()` and verifies all resolved IP records against prohibited ranges before allowing registration.
-  - Applied asynchronously across both `addServer` (`POST`) and `updateServer` (`PUT`) in [`load-balancer/src/controllers/dashboardController.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/controllers/dashboardController.js).
+  - Applied asynchronously across both `addServer` (`POST`) and `updateServer` (`PUT`) in [`load-balancer/src/controllers/dashboardController.js`](../load-balancer/src/controllers/dashboardController.js).
 
 ---
 
 ### Finding 3: Missing Authentication on Dashboard Administrative APIs (LOW/MEDIUM)
 * **Vulnerability**: All `/api/dashboard/*` endpoints were accessible without authentication, permitting anyone with network reachability to alter routing configurations, disable nodes, delete servers, or trigger synthetic failures.
 * **Remediation**:
-  - Implemented [`load-balancer/src/middleware/auth.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/middleware/auth.js):
+  - Implemented [`load-balancer/src/middleware/auth.js`](../load-balancer/src/middleware/auth.js):
     - Configured via environment variable `ADMIN_API_KEY`.
     - Generates an ephemeral cryptographic key with warning on startup if unset, preventing hardcoded default credentials in source code.
     - Inspects incoming requests for:
@@ -77,7 +77,7 @@ All remediations were implemented strictly within the existing Node.js, Express.
       3. `admin_api_key` cookie
     - Compares keys using `crypto.timingSafeEqual()` on SHA-256 hashes to eliminate timing attack vectors.
     - Returns HTTP 401 Unauthorized with `{ success: false, message: "Unauthorized: missing or invalid admin API key", data: null }` for missing or invalid credentials.
-  - Attached to all mutating administrative routes in [`load-balancer/src/routes/dashboardRoutes.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/routes/dashboardRoutes.js):
+  - Attached to all mutating administrative routes in [`load-balancer/src/routes/dashboardRoutes.js`](../load-balancer/src/routes/dashboardRoutes.js):
     - `POST /api/dashboard/servers` (addServer)
     - `PUT /api/dashboard/servers/:serverId` (updateServer)
     - `DELETE /api/dashboard/servers/:serverId` (deleteServer)
@@ -92,7 +92,7 @@ All remediations were implemented strictly within the existing Node.js, Express.
 ### Finding 4: Client-Side Secret Exposure & Browser Authentication Architecture
 * **Requirement**: Protect administrative operations from the browser without exposing secrets in `NEXT_PUBLIC_*` environment variables, URLs, or client-side JavaScript bundles.
 * **Remediation**:
-  - Implemented Next.js App Router Backend-for-Frontend (BFF) Route Handler at [`frontend/src/app/api/[...path]/route.ts`](file:///C:/00%20Muhammad%20Hussain/load-balancer/frontend/src/app/api/%5B...path%5D/route.ts):
+  - Implemented Next.js App Router Backend-for-Frontend (BFF) Route Handler at [`frontend/src/app/api/[...path]/route.ts`](../frontend/src/app/api/%5B...path%5D/route.ts):
     - Next.js server acts as a trusted reverse-proxy intermediary on port 3000.
     - Reads server-side only `ADMIN_API_KEY` (without `NEXT_PUBLIC_` prefix) and `LOAD_BALANCER_URL` (`http://localhost:9000/api`).
     - Browser clients call same-origin `/api/...` endpoints (`NEXT_PUBLIC_API_BASE_URL=/api`).
@@ -103,19 +103,19 @@ All remediations were implemented strictly within the existing Node.js, Express.
 
 ### Finding 5: Security Headers, CORS, and Sensitive Header Leakage
 * **Remediation**:
-  - Implemented [`load-balancer/src/middleware/securityHeaders.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/middleware/securityHeaders.js):
+  - Implemented [`load-balancer/src/middleware/securityHeaders.js`](../load-balancer/src/middleware/securityHeaders.js):
     - `X-Content-Type-Options: nosniff` (prevents MIME confusion attacks)
     - `X-Frame-Options: DENY` (clickjacking mitigation)
     - `X-XSS-Protection: 0` (modern standard conforming with CSP)
     - `Referrer-Policy: strict-origin-when-cross-origin`
     - `Permissions-Policy: geolocation=(), camera=(), microphone=()`
-  - Updated [`load-balancer/src/middleware/cors.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/middleware/cors.js):
+  - Updated [`load-balancer/src/middleware/cors.js`](../load-balancer/src/middleware/cors.js):
     - Added `x-api-key` to `Access-Control-Allow-Headers`.
     - Enforces configurable `CORS_ALLOWED_ORIGINS`.
-  - Updated [`load-balancer/src/proxy/proxyHandler.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/proxy/proxyHandler.js):
+  - Updated [`load-balancer/src/proxy/proxyHandler.js`](../load-balancer/src/proxy/proxyHandler.js):
     - Strips sensitive administrative header `x-api-key` before streaming to upstream backends.
     - Parses incoming `Connection` header tokens per RFC 7230 §6.1 to strip dynamic hop-by-hop headers.
-  - Updated [`load-balancer/src/app.js`](file:///C:/00%20Muhammad%20Hussain/load-balancer/load-balancer/src/app.js):
+  - Updated [`load-balancer/src/app.js`](../load-balancer/src/app.js):
     - Bound JSON and urlencoded body parsers to 1MB (`express.json({ limit: "1mb" })`) to prevent memory exhaustion DoS attacks.
     - Sanitized centralized unhandled error formatting.
 

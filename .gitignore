@@ -20,3 +20,8 @@ Thumbs.db
 
 # local database / config backups
 backups/
+
+# internal audit documents (kept locally only)
+/PROJECT_COMPLETE_TECHNICAL_AUDIT.md
+/docs/AUDIT_AND_EXECUTION_PLAN.md
+/docs/PROJECT_AUDIT_REPORT.md
