@@ -212,8 +212,8 @@ docker-compose.yml Full stack
 | [docs/REFERENCE.md](docs/REFERENCE.md) | How each feature works, all settings, test coverage |
 | [docs/API.md](docs/API.md) | Management API |
 | [docs/OPERATIONS_GUIDE.md](docs/OPERATIONS_GUIDE.md) | Demo, load testing and troubleshooting |
-| [FINAL_IMPLEMENTATION_REPORT.md](FINAL_IMPLEMENTATION_REPORT.md) | What was built and why |
-| [FINAL_TEST_RESULTS.md](FINAL_TEST_RESULTS.md) | Measured test and load results |
+| [docs/FINAL_IMPLEMENTATION_REPORT.md](docs/FINAL_IMPLEMENTATION_REPORT.md) | What was built and why |
+| [docs/FINAL_TEST_RESULTS.md](docs/FINAL_TEST_RESULTS.md) | Measured test and load results |
 
 ## Known limitations
 

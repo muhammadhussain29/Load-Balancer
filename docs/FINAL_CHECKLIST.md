@@ -13,7 +13,7 @@ Tracks the final-phase brief, sections 3–17, against the code. Status: ✅ don
 - Load suite: all algorithms plus failure runs
 - tsc, eslint and build: clean
 
-Details are in [FINAL_TEST_RESULTS.md](../FINAL_TEST_RESULTS.md).
+Details are in [FINAL_TEST_RESULTS.md](FINAL_TEST_RESULTS.md).
 
 | # | Area | Status | Evidence |
 |---|---|---|---|

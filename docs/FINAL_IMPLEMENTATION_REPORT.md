@@ -6,12 +6,12 @@
 **Git:** local commits on `main` only; nothing pushed (there is no remote).
 
 Related documents:
-- [README.md](README.md): features, configuration, usage
-- [ARCHITECTURE.md](ARCHITECTURE.md): diagrams and lifecycles
-- [docs/API.md](docs/API.md): management API
-- [docs/OPERATIONS_GUIDE.md](docs/OPERATIONS_GUIDE.md): start, demo, load testing, algorithms, troubleshooting
+- [README.md](../README.md): features, configuration, usage
+- [ARCHITECTURE.md](../ARCHITECTURE.md): diagrams and lifecycles
+- [docs/API.md](API.md): management API
+- [docs/OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md): start, demo, load testing, algorithms, troubleshooting
 - [FINAL_TEST_RESULTS.md](FINAL_TEST_RESULTS.md): every test result
-- [docs/FINAL_CHECKLIST.md](docs/FINAL_CHECKLIST.md): brief section by section
+- [docs/FINAL_CHECKLIST.md](FINAL_CHECKLIST.md): brief section by section
 
 ---
 
@@ -49,7 +49,7 @@ cd frontend && npm test && npx tsc --noEmit && npx eslint && npx next build
 cd ../backend-server && npx tsc --noEmit
 ```
 
-The demo flow (10 steps, about 10 minutes) is in [docs/OPERATIONS_GUIDE.md §2](docs/OPERATIONS_GUIDE.md#2-demo-flow-about-10-minutes).
+The demo flow (10 steps, about 10 minutes) is in [docs/OPERATIONS_GUIDE.md §2](OPERATIONS_GUIDE.md#2-demo-flow-about-10-minutes).
 
 ---
 
